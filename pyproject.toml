@@ -1,0 +1,51 @@
+[project]
+name = "drifting-auto-encoder"
+version = "0.1.0"
+description = "Unsupervised disentangled representation learning via drifting models"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "einops>=0.8.2",
+    "ipykernel>=7.2.0",
+    "matplotlib>=3.9.0",
+    "numpy>=2.0.0",
+    "pyyaml>=6.0",
+    "scipy>=1.14.0",
+    "torch>=2.10.0",
+    "torchvision>=0.25.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "black>=25.1.0",
+    "isort>=5.13.2",
+    "pytest>=8.0.0",
+    "ruff>=0.9.10",
+]
+wandb = [
+    "wandb>=0.18.0",
+]
+
+[project.scripts]
+dae-train = "dae.train:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["dae"]
+
+[tool.black]
+line-length = 88
+
+[tool.isort]
+profile = "black"
+
+[tool.ruff]
+line-length = 88
+exclude = ["notebooks/", "*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["F401", "E501"]  # F401: __init__.py re-exports; E501: black is authoritative on line length

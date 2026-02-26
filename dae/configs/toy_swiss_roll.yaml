@@ -1,0 +1,40 @@
+data:
+  dataset: swiss_roll
+  batch_size: 2048
+
+model:
+  arch: mlp
+  noise_dim: 32
+  hidden_dim: 256
+  out_dim: 2
+
+categorical:
+  n_categoricals: 1
+  n_classes: 4
+
+drift:
+  temperatures: [0.05]
+  normalize_each_V: false
+  feature_space: pixel
+
+cohesion:
+  cohesion_strength: 0.1
+  separation_strength: 0.0
+  attract_data: 1.0
+  repel_gen: 1.0
+
+training:
+  steps: 5000
+  lr: 0.001
+  gen_batch_size: 2048
+  ema_decay: 0.999
+  warmup_steps: 0
+  grad_clip: 0.0
+  seed: 42
+
+logging:
+  wandb_project: ""
+  log_interval: 100
+  viz_interval: 500
+  save_interval: 2000
+  output_dir: outputs/swiss_roll

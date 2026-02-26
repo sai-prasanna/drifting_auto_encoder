@@ -1,0 +1,182 @@
+"""Configuration system: nested dataclasses, CLI overrides, YAML I/O."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+# ---------------------------------------------------------------------------
+# Config dataclasses
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class DataConfig:
+    dataset: str = "checkerboard"
+    batch_size: int = 2048
+    img_size: int = 32
+    in_channels: int = 1
+
+
+@dataclass
+class ModelConfig:
+    arch: str = "mlp"  # mlp | conv | dit
+    noise_dim: int = 32
+    hidden_dim: int = 256
+    out_dim: int = 2  # 2 for toy, C*H*W for images (set automatically)
+
+
+@dataclass
+class CatConfig:
+    n_categoricals: int = 1
+    n_classes: int = 2
+
+
+@dataclass
+class DriftConfig:
+    temperatures: list[float] = field(default_factory=lambda: [0.05])
+    normalize_each_V: bool = False
+    feature_space: str = "pixel"  # pixel | pretrained_resnet
+
+
+@dataclass
+class CohesionConfig:
+    cohesion_strength: float = 0.1  # attract same-code particles toward centroid
+    separation_strength: float = 0.0  # repel diff-code particles from centroid
+    attract_data: float = 1.0  # weight for base drift: attract toward data
+    repel_gen: float = 1.0  # weight for base drift: repel from other gen
+
+
+@dataclass
+class TrainingConfig:
+    steps: int = 5000
+    lr: float = 1e-3
+    gen_batch_size: int = 2048
+    ema_decay: float = 0.999
+    warmup_steps: int = 0
+    grad_clip: float = 0.0
+    seed: int = 42
+
+
+@dataclass
+class LoggingConfig:
+    wandb_project: str = ""
+    wandb_entity: str = ""
+    log_interval: int = 100
+    viz_interval: int = 500
+    save_interval: int = 2000
+    output_dir: str = "outputs"
+
+
+@dataclass
+class ExperimentConfig:
+    data: DataConfig = field(default_factory=DataConfig)
+    model: ModelConfig = field(default_factory=ModelConfig)
+    categorical: CatConfig = field(default_factory=CatConfig)
+    drift: DriftConfig = field(default_factory=DriftConfig)
+    cohesion: CohesionConfig = field(default_factory=CohesionConfig)
+    training: TrainingConfig = field(default_factory=TrainingConfig)
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
+
+
+# ---------------------------------------------------------------------------
+# YAML I/O
+# ---------------------------------------------------------------------------
+
+
+def _config_to_dict(cfg: ExperimentConfig) -> dict:
+    return asdict(cfg)
+
+
+def save_config(cfg: ExperimentConfig, path: str | Path):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        yaml.dump(_config_to_dict(cfg), f, default_flow_style=False, sort_keys=False)
+
+
+def load_config(path: str | Path) -> ExperimentConfig:
+    with open(path) as f:
+        d = yaml.safe_load(f) or {}
+    return _dict_to_config(d)
+
+
+def _dict_to_config(d: dict) -> ExperimentConfig:
+    cfg = ExperimentConfig()
+    for section_name in [f.name for f in fields(ExperimentConfig)]:
+        section_cls = type(getattr(cfg, section_name))
+        section_dict = d.get(section_name, {})
+        if section_dict:
+            setattr(cfg, section_name, section_cls(**section_dict))
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# CLI parsing  (dot notation: --training.lr=2e-4)
+# ---------------------------------------------------------------------------
+
+
+def _set_nested(cfg: ExperimentConfig, key: str, value: str):
+    """Set a nested config value using dot notation, e.g. 'training.lr'."""
+    parts = key.split(".")
+    if len(parts) != 2:
+        raise ValueError(f"Expected dot notation 'section.field', got '{key}'")
+    section_name, field_name = parts
+    section = getattr(cfg, section_name, None)
+    if section is None:
+        raise ValueError(f"Unknown config section: '{section_name}'")
+    if not hasattr(section, field_name):
+        raise ValueError(f"Unknown field '{field_name}' in section '{section_name}'")
+
+    # Cast to the correct type
+    current = getattr(section, field_name)
+    if isinstance(current, bool):
+        parsed: Any = value.lower() in ("true", "1", "yes")
+    elif isinstance(current, int):
+        parsed = int(value)
+    elif isinstance(current, float):
+        parsed = float(value)
+    elif isinstance(current, list):
+        # Parse comma-separated list of floats
+        parsed = [float(v.strip()) for v in value.split(",")]
+    else:
+        parsed = value
+    setattr(section, field_name, parsed)
+
+
+def parse_args(argv: list[str] | None = None) -> ExperimentConfig:
+    """Parse CLI arguments: optional --config base YAML + dot-notation overrides."""
+    parser = argparse.ArgumentParser(description="Drifting Auto-Encoder training")
+    parser.add_argument(
+        "--config", type=str, default=None, help="Base YAML config file"
+    )
+    args, remaining = parser.parse_known_args(argv)
+
+    # Load base config
+    if args.config:
+        cfg = load_config(args.config)
+    else:
+        cfg = ExperimentConfig()
+
+    # Apply overrides
+    i = 0
+    while i < len(remaining):
+        arg = remaining[i]
+        if "=" in arg:
+            key, value = arg.lstrip("-").split("=", 1)
+            _set_nested(cfg, key, value)
+        elif arg.startswith("--") and i + 1 < len(remaining):
+            key = arg.lstrip("-")
+            value = remaining[i + 1]
+            _set_nested(cfg, key, value)
+            i += 1
+        else:
+            print(f"Warning: ignoring unknown argument '{arg}'", file=sys.stderr)
+        i += 1
+
+    return cfg
