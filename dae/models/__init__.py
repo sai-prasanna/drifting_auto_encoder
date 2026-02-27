@@ -30,11 +30,19 @@ def build_model(cfg: ExperimentConfig) -> nn.Module:
             out_channels=cfg.data.in_channels,
             img_size=cfg.data.img_size,
         )
-    elif arch == "dit":
+    elif arch == "dit" or arch == "dit-tiny":
         return DriftDiT_Tiny(
             img_size=cfg.data.img_size,
             in_channels=cfg.data.in_channels,
             cond_dim=cond_dim,
         )
+    elif arch == "dit-small":
+        return DriftDiT_Small(
+            img_size=cfg.data.img_size,
+            in_channels=cfg.data.in_channels,
+            cond_dim=cond_dim,
+        )
     else:
-        raise ValueError(f"Unknown architecture: {arch}")
+        raise ValueError(
+            f"Unknown architecture: {arch}  (choices: mlp, conv, dit, dit-tiny, dit-small)"
+        )

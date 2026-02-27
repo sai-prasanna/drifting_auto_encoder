@@ -39,9 +39,10 @@ class CatConfig:
 
 @dataclass
 class DriftConfig:
-    temperatures: list[float] = field(default_factory=lambda: [0.05])
+    mode: str = "wta"  # wta | cohesion
+    temperatures: list[float] = field(default_factory=lambda: [0.2])
     normalize_each_V: bool = False
-    feature_space: str = "pixel"  # pixel | pretrained_resnet
+    feature_space: str = "l2"  # l2 | pixel
 
 
 @dataclass

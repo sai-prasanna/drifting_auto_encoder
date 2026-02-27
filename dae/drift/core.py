@@ -67,6 +67,60 @@ def _compute_drift_notebook(gen, pos, temp, attract_data, repel_gen):
     )
 
 
+def compute_drift_wta(
+    gen: torch.Tensor,
+    pos: torch.Tensor,
+    labels: torch.Tensor,
+    K: int,
+    temp: float,
+) -> torch.Tensor:
+    """WTA drift: hard Voronoi assignment of data to nearest category centroid.
+
+    Args:
+        gen: Generated samples, L2-normalised (G, D)
+        pos: Data samples, L2-normalised (P, D)
+        labels: Category index per gen sample (G,)
+        K: Number of categories
+        temp: Kernel temperature
+
+    Returns:
+        V: Drift field (G, D)
+    """
+    G = gen.shape[0]
+    device = gen.device
+
+    # Per-category centroids
+    centroids = torch.zeros(K, gen.shape[1], device=device)
+    fallback = gen.mean(0)
+    for c in range(K):
+        m = labels == c
+        centroids[c] = gen[m].mean(0) if m.any() else fallback
+
+    # Hard WTA: assign each data point to nearest centroid
+    data_labels = torch.cdist(pos, centroids).argmin(dim=1)
+
+    # V+ per category: row-softmax kernel-weighted mean of assigned data
+    V_pos = torch.zeros_like(gen)
+    for c in range(K):
+        gen_mask = labels == c
+        if not gen_mask.any():
+            continue
+        data_mask = data_labels == c
+        gen_c = gen[gen_mask]
+        pos_c = pos[data_mask] if data_mask.any() else pos
+        k = torch.exp(-torch.cdist(gen_c, pos_c) / temp)
+        k = k / k.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        V_pos[gen_mask] = k @ pos_c
+
+    # V- global: bidirectional softmax repulsion
+    dist_neg = torch.cdist(gen, gen) + torch.eye(G, device=device) * 1e6
+    logit = -dist_neg / temp
+    A = torch.sqrt(torch.softmax(logit, dim=1) * torch.softmax(logit, dim=0))
+    V_neg = A @ gen
+
+    return V_pos - V_neg
+
+
 def compute_drift_conditional(
     gen: torch.Tensor,
     pos: torch.Tensor,
@@ -96,7 +150,7 @@ def compute_drift_conditional(
     Returns:
         V: Drift vectors (G, D)
     """
-    V_base = _compute_drift_notebook(gen, pos, temp, attract_data, repel_gen)
+    V_base = compute_drift(gen, pos, temp, attract_data, repel_gen)
 
     if cohesion_strength == 0.0 and separation_strength == 0.0:
         return V_base

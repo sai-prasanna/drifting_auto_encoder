@@ -54,6 +54,47 @@ def code_conditioned_variance_ratio(
     return ratios
 
 
+def separation_score(feats: torch.Tensor, labels: torch.Tensor) -> float:
+    """Inter-centroid distance / mean intra-category spread (higher = better separated)."""
+    K = int(labels.max().item()) + 1
+    if K < 2:
+        return 0.0
+    feats_np = feats.float().cpu().numpy() if isinstance(feats, torch.Tensor) else feats
+    labels_np = labels.cpu().numpy() if isinstance(labels, torch.Tensor) else labels
+
+    import numpy as np
+
+    centroids = np.stack([feats_np[labels_np == c].mean(0) for c in range(K)])
+    inter = np.mean(
+        [
+            np.linalg.norm(centroids[i] - centroids[j])
+            for i in range(K)
+            for j in range(K)
+            if i != j
+        ]
+    )
+    intra = np.mean(
+        [feats_np[labels_np == c].std() for c in range(K) if (labels_np == c).sum() > 1]
+    )
+    return float(inter / (intra + 1e-8))
+
+
+def cluster_nmi(pred_labels: torch.Tensor, true_labels: torch.Tensor) -> float:
+    """Normalised Mutual Information between predicted and ground-truth labels."""
+    try:
+        from sklearn.metrics import normalized_mutual_info_score
+
+        return float(
+            normalized_mutual_info_score(
+                true_labels.cpu().numpy(),
+                pred_labels.cpu().numpy(),
+                average_method="arithmetic",
+            )
+        )
+    except ImportError:
+        return float("nan")
+
+
 def compute_metrics(
     x_gen: torch.Tensor,
     x_data: torch.Tensor,

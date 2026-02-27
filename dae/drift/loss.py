@@ -6,16 +6,19 @@ from typing import Optional
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from ..conditioning import CategoricalConditioner
 from ..config import CohesionConfig, DriftConfig
-from .core import compute_drift_conditional
+from .core import compute_drift_conditional, compute_drift_wta
 
 
 class UnsupervisedDriftingLoss(nn.Module):
-    """Drifting loss: MSE(gen, stopgrad(gen + V)).
+    """Drifting loss: MSE(feat_gen, stopgrad(feat_gen + V)).
 
-    V is computed via compute_drift_conditional (base drift + cohesion).
+    Modes:
+      wta      -- hard Voronoi assignment (k-means style)
+      cohesion -- kernel cohesion/separation within same-label particles
     """
 
     def __init__(
@@ -27,16 +30,21 @@ class UnsupervisedDriftingLoss(nn.Module):
     ):
         super().__init__()
         self.conditioner = conditioner
+        self.mode = drift_cfg.mode
         self.temperatures = drift_cfg.temperatures
         self.feature_space = drift_cfg.feature_space
         self.cohesion_cfg = cohesion_cfg
         self.feature_encoder = feature_encoder
 
     def get_features(self, x: torch.Tensor) -> torch.Tensor:
-        if self.feature_space == "pixel" or self.feature_encoder is None:
-            return x.flatten(start_dim=1)
+        if self.feature_encoder is not None:
+            feat = self.feature_encoder(x)
         else:
-            return self.feature_encoder(x)
+            feat = x.flatten(start_dim=1)
+
+        if self.feature_space == "l2":
+            feat = F.normalize(feat, p=2, dim=1)
+        return feat
 
     def forward(
         self,
@@ -48,21 +56,33 @@ class UnsupervisedDriftingLoss(nn.Module):
 
         with torch.no_grad():
             feat_data = self.get_features(x_data)
+            fg = feat_gen.detach()
 
-            coh = self.cohesion_cfg
+            if self.mode == "wta":
+                labels = self.conditioner.get_labels(z_cond)[:, 0]
+                K = self.conditioner.n_classes
+                V_total = torch.zeros_like(fg)
+                for temp in self.temperatures:
+                    V_total = V_total + compute_drift_wta(
+                        fg, feat_data, labels, K, temp
+                    )
 
-            V_total = torch.zeros_like(feat_gen)
-            for temp in self.temperatures:
-                V_total = V_total + compute_drift_conditional(
-                    feat_gen,
-                    feat_data,
-                    z_cond,
-                    temp=temp,
-                    cohesion_strength=coh.cohesion_strength,
-                    separation_strength=coh.separation_strength,
-                    attract_data=coh.attract_data,
-                    repel_gen=coh.repel_gen,
-                )
+            elif self.mode == "cohesion":
+                coh = self.cohesion_cfg
+                V_total = torch.zeros_like(fg)
+                for temp in self.temperatures:
+                    V_total = V_total + compute_drift_conditional(
+                        fg,
+                        feat_data,
+                        z_cond,
+                        temp=temp,
+                        cohesion_strength=coh.cohesion_strength,
+                        separation_strength=coh.separation_strength,
+                        attract_data=coh.attract_data,
+                        repel_gen=coh.repel_gen,
+                    )
+            else:
+                raise ValueError(f"Unknown drift mode: {self.mode!r}")
 
             target = (feat_gen + V_total).detach()
 

@@ -259,6 +259,9 @@ class DriftDiT(nn.Module):
 
     def forward(self, z_noise: torch.Tensor, z_cond: torch.Tensor) -> torch.Tensor:
         B = z_noise.shape[0]
+        # Accept flat noise (B, C*H*W) and reshape to spatial (B, C, H, W)
+        if z_noise.dim() == 2:
+            z_noise = z_noise.view(B, self.in_channels, self.img_size, self.img_size)
         x = self.patch_embed(z_noise)
         register = self.register_tokens.expand(B, -1, -1)
         x = torch.cat([register, x], dim=1)

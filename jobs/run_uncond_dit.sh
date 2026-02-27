@@ -1,0 +1,14 @@
+#!/bin/bash
+#SBATCH --job-name=dae_uncond_dit
+#SBATCH --partition=a100-galvani
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
+#SBATCH --time=06:00:00
+#SBATCH --output=jobs/logs/uncond_dit_%j.out
+#SBATCH --error=jobs/logs/uncond_dit_%j.err
+
+cd /mnt/lustre/work/martius/mot244/drifting_auto_encoder
+mkdir -p jobs/logs
+
+uv run python -m dae.train --config configs/mnist_uncond_dit.yaml
