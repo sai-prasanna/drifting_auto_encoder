@@ -59,6 +59,14 @@ def visualize_toy(
     return fig
 
 
+def _sample_noise_viz(
+    n: int, d: int, noise_dist: str, device: torch.device
+) -> torch.Tensor:
+    if noise_dist == "uniform":
+        return torch.rand(n, d, device=device) * 6 - 3
+    return torch.randn(n, d, device=device)
+
+
 def visualize_toy_latent(
     model: nn.Module,
     data_sampler,
@@ -68,6 +76,7 @@ def visualize_toy_latent(
     step: int,
     n_vis: int = 2048,
     n_curve: int = 500,
+    noise_dist: str = "normal",
 ) -> plt.Figure:
     """Visualize d-dim latent → 2D output.
 
@@ -81,7 +90,7 @@ def visualize_toy_latent(
     gt = data_sampler.sample(n_vis).cpu().numpy()
 
     # --- Random samples ---
-    z_noise = torch.randn(n_vis, d, device=device)
+    z_noise = _sample_noise_viz(n_vis, d, noise_dist, device)
     z_cond = torch.ones(n_vis, cond_dim, device=device)
     with torch.no_grad():
         samples = model(z_noise, z_cond).cpu().numpy()

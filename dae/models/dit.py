@@ -242,6 +242,8 @@ class DriftDiT(nn.Module):
         self.num_patches = (img_size // patch_size) ** 2
 
         self.patch_embed = PatchEmbed(img_size, patch_size, in_channels, hidden_size)
+        # Lazy: created on first forward when noise_dim < C*H*W
+        self._noise_proj: nn.Linear | None = None
         self.num_register_tokens = num_register_tokens
         self.register_tokens = nn.Parameter(
             torch.randn(1, num_register_tokens, hidden_size) * 0.02
@@ -289,8 +291,21 @@ class DriftDiT(nn.Module):
 
     def forward(self, z_noise: torch.Tensor, z_cond: torch.Tensor) -> torch.Tensor:
         B = z_noise.shape[0]
-        # Accept flat noise (B, C*H*W) and reshape to spatial (B, C, H, W)
-        if z_noise.dim() == 2:
+        spatial_size = self.in_channels * self.img_size * self.img_size
+        if z_noise.dim() == 2 and z_noise.shape[1] < spatial_size:
+            # Small latent: project to in_channels via learned linear, tile spatially
+            if (
+                self._noise_proj is None
+                or self._noise_proj.in_features != z_noise.shape[1]
+            ):
+                self._noise_proj = nn.Linear(
+                    z_noise.shape[1], self.in_channels, device=z_noise.device
+                )
+            z_noise = self._noise_proj(z_noise)  # (B, in_channels)
+            z_noise = z_noise[:, :, None, None].expand(
+                B, self.in_channels, self.img_size, self.img_size
+            )
+        elif z_noise.dim() == 2:
             z_noise = z_noise.view(B, self.in_channels, self.img_size, self.img_size)
         x = self.patch_embed(z_noise)
         register = self.register_tokens.expand(B, -1, -1)

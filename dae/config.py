@@ -25,10 +25,11 @@ class DataConfig:
 
 @dataclass
 class ModelConfig:
-    arch: str = "mlp"  # mlp | conv | dit
+    arch: str = "mlp"  # mlp | conv | conv-deep | dit | dit-tiny | dit-small
     noise_dim: int = 32
     hidden_dim: int = 256
     out_dim: int = 2  # 2 for toy, C*H*W for images (set automatically)
+    noise_dist: str = "normal"  # normal | uniform
     use_style_embed: bool = False  # DIT only: per-sample stochastic style conditioning
 
 

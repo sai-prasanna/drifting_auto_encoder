@@ -35,6 +35,12 @@ class MetricsEvaluator:
         self.device = device
         self.is_toy = is_toy
 
+    def _sample_noise(self, n: int) -> torch.Tensor:
+        shape = (n, self.cfg.model.noise_dim)
+        if self.cfg.model.noise_dist == "uniform":
+            return torch.rand(shape, device=self.device) * 6 - 3
+        return torch.randn(shape, device=self.device)
+
     def should_eval(self, step: int) -> bool:
         return self.mcfg.eval_interval > 0 and step % self.mcfg.eval_interval == 0
 
@@ -74,7 +80,7 @@ class MetricsEvaluator:
         n = 4096
 
         z_cond = self.conditioner.sample(n, self.device)
-        z_noise = torch.randn(n, self.cfg.model.noise_dim, device=self.device)
+        z_noise = self._sample_noise(n)
         x_gen = ema_model(z_noise, z_cond)
 
         # Separation score (only meaningful for K > 1)
@@ -121,7 +127,7 @@ class MetricsEvaluator:
         while remaining > 0:
             b = min(batch_size, remaining)
             z_cond = self.conditioner.sample(b, self.device)
-            z_noise = torch.randn(b, self.cfg.model.noise_dim, device=self.device)
+            z_noise = self._sample_noise(b)
             gen_chunks.append(ema_model(z_noise, z_cond).cpu())
             remaining -= b
         gen_images = torch.cat(gen_chunks, dim=0)

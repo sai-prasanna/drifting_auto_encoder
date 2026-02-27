@@ -95,9 +95,7 @@ class Trainer:
             # Sample data and generate
             x_data = self.data_sampler.sample(cfg.data.batch_size)
             z_cond = self.conditioner.sample(cfg.training.gen_batch_size, self.device)
-            z_noise = torch.randn(
-                cfg.training.gen_batch_size, cfg.model.noise_dim, device=self.device
-            )
+            z_noise = self._sample_noise(cfg.training.gen_batch_size)
 
             x_gen = self.model(z_noise, z_cond)
 
@@ -216,6 +214,12 @@ class Trainer:
             out[prefix + k] = v
         return out
 
+    def _sample_noise(self, batch_size: int) -> torch.Tensor:
+        shape = (batch_size, self.cfg.model.noise_dim)
+        if self.cfg.model.noise_dist == "uniform":
+            return torch.rand(shape, device=self.device) * 6 - 3  # Uniform[-3, 3]
+        return torch.randn(shape, device=self.device)
+
     @torch.no_grad()
     def _visualize(self, step: int):
         self.model.eval()
@@ -229,6 +233,7 @@ class Trainer:
                 cfg.model.noise_dim,
                 self.device,
                 step,
+                noise_dist=cfg.model.noise_dist,
             )
         elif self.is_toy:
             fig = visualize_toy(
@@ -249,9 +254,7 @@ class Trainer:
             )
         else:
             z_cond = self.conditioner.sample(cfg.training.gen_batch_size, self.device)
-            z_noise = torch.randn(
-                cfg.training.gen_batch_size, cfg.model.noise_dim, device=self.device
-            )
+            z_noise = self._sample_noise(cfg.training.gen_batch_size)
             x_gen = self.model(z_noise, z_cond)
             fig = visualize_images(
                 x_gen.cpu(),
