@@ -10,7 +10,14 @@ import torch.nn.functional as F
 
 from ..conditioning import CategoricalConditioner
 from ..config import CohesionConfig, DriftConfig
-from .core import compute_drift, compute_drift_conditional, compute_drift_wta
+from .core import (
+    compute_drift,
+    compute_drift_conditional,
+    compute_drift_wta,
+    compute_drift_wta_local,
+    compute_drift_wta_repel,
+    compute_drift_wta_soft,
+)
 
 
 class UnsupervisedDriftingLoss(nn.Module):
@@ -35,6 +42,8 @@ class UnsupervisedDriftingLoss(nn.Module):
         self.normalize_each_V = drift_cfg.normalize_each_V
         self.feature_space = drift_cfg.feature_space
         self.diversity_strength = drift_cfg.diversity_strength
+        self.intra_repel_strength = drift_cfg.intra_repel_strength
+        self.assign_temp = drift_cfg.assign_temp
         self.cohesion_cfg = cohesion_cfg
         self.feature_encoder = feature_encoder
 
@@ -57,7 +66,8 @@ class UnsupervisedDriftingLoss(nn.Module):
         feat_gen = self.get_features(x_gen)
 
         # Precompute gen-gen distances WITH gradient for diversity loss reuse
-        need_div = self.diversity_strength > 0.0 and self.mode == "wta"
+        _WTA_MODES = {"wta", "wta_repel", "wta_soft", "wta_local"}
+        need_div = self.diversity_strength > 0.0 and self.mode in _WTA_MODES
         if need_div:
             gen_dists_grad = torch.cdist(feat_gen, feat_gen)  # (G, G)
 
@@ -99,6 +109,75 @@ class UnsupervisedDriftingLoss(nn.Module):
                 if need_div:
                     data_spread = self._data_spread(feat_data, data_labels, K)
 
+            elif self.mode == "wta_repel":
+                labels = self.conditioner.get_labels(z_cond)[:, 0]
+                K = self.conditioner.n_classes
+                V_total = torch.zeros_like(fg)
+                data_labels = None
+                for temp in self.temperatures:
+                    V_tau, dl = compute_drift_wta_repel(
+                        fg,
+                        feat_data,
+                        labels,
+                        K,
+                        temp,
+                        alpha=self.intra_repel_strength,
+                        gen_dists=gen_dists_grad.detach() if need_div else None,
+                    )
+                    if self.normalize_each_V:
+                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
+                        V_tau = V_tau / v_norm
+                    V_total = V_total + V_tau
+                    if data_labels is None:
+                        data_labels = dl
+                if need_div:
+                    data_spread = self._data_spread(feat_data, data_labels, K)
+
+            elif self.mode == "wta_soft":
+                labels = self.conditioner.get_labels(z_cond)[:, 0]
+                K = self.conditioner.n_classes
+                V_total = torch.zeros_like(fg)
+                data_labels = None
+                for temp in self.temperatures:
+                    V_tau, dl = compute_drift_wta_soft(
+                        fg,
+                        feat_data,
+                        labels,
+                        K,
+                        temp,
+                        assign_temp=self.assign_temp,
+                    )
+                    if self.normalize_each_V:
+                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
+                        V_tau = V_tau / v_norm
+                    V_total = V_total + V_tau
+                    if data_labels is None:
+                        data_labels = dl
+                if need_div:
+                    data_spread = self._data_spread(feat_data, data_labels, K)
+
+            elif self.mode == "wta_local":
+                labels = self.conditioner.get_labels(z_cond)[:, 0]
+                K = self.conditioner.n_classes
+                V_total = torch.zeros_like(fg)
+                data_labels = None
+                for temp in self.temperatures:
+                    V_tau, dl = compute_drift_wta_local(
+                        fg,
+                        feat_data,
+                        labels,
+                        K,
+                        temp,
+                    )
+                    if self.normalize_each_V:
+                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
+                        V_tau = V_tau / v_norm
+                    V_total = V_total + V_tau
+                    if data_labels is None:
+                        data_labels = dl
+                if need_div:
+                    data_spread = self._data_spread(feat_data, data_labels, K)
+
             elif self.mode == "cohesion":
                 coh = self.cohesion_cfg
                 V_total = torch.zeros_like(fg)
@@ -128,7 +207,7 @@ class UnsupervisedDriftingLoss(nn.Module):
         }
 
         # Expose WTA data labels for metrics (underscore = internal, not a wandb scalar)
-        if self.mode == "wta" and data_labels is not None:
+        if self.mode in _WTA_MODES and data_labels is not None:
             info["_data_labels"] = data_labels
 
         # Diversity loss (outside no_grad — needs gradient through feat_gen)

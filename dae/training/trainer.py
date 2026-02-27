@@ -140,6 +140,8 @@ class Trainer:
                     extra_console += f" sep={eval_info['separation_score']:.1f}"
                 if "nmi" in eval_info:
                     extra_console += f" nmi={eval_info['nmi']:.3f}"
+                if "chamfer" in eval_info:
+                    extra_console += f" chamfer={eval_info['chamfer']:.4f}"
 
             # FID (tier-3) at fid_interval
             if self.evaluator.should_fid(step, cfg.training.steps):
@@ -192,6 +194,7 @@ class Trainer:
             "data_assign_entropy": "categories/",
             "separation_score": "eval/",
             "nmi": "eval/",
+            "chamfer": "quality/",
             "fid": "quality/",
         }
         out = {}

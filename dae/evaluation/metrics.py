@@ -118,7 +118,7 @@ def intra_class_l2(
         dists = torch.cdist(fc, fc)
         # Mean of upper triangle
         n = fc.shape[0]
-        mean_dist = dists.sum() / (n * (n - 1)).clamp_min(1)
+        mean_dist = dists.sum() / max(n * (n - 1), 1)
         info[f"intra_l2_class{c}"] = mean_dist.item()
         vals.append(mean_dist.item())
     info["intra_l2_mean"] = sum(vals) / len(vals) if vals else 0.0
@@ -179,6 +179,32 @@ def compute_fid(
         fid_metric.update(batch, real=False)
 
     return fid_metric.compute().item()
+
+
+def chamfer_distance(
+    gen: torch.Tensor, data: torch.Tensor, max_samples: int = 2048
+) -> dict[str, float]:
+    """Chamfer distance between gen and data point clouds.
+
+    Returns:
+        chamfer_gen2data: mean min-dist from gen to data (quality)
+        chamfer_data2gen: mean min-dist from data to gen (coverage)
+        chamfer: mean of both
+    """
+    if gen.shape[0] > max_samples:
+        gen = gen[torch.randperm(gen.shape[0])[:max_samples]]
+    if data.shape[0] > max_samples:
+        data = data[torch.randperm(data.shape[0])[:max_samples]]
+    gen = gen.flatten(1)
+    data = data.flatten(1)
+    dists = torch.cdist(gen, data)  # (G, P)
+    g2d = dists.min(dim=1).values.mean().item()
+    d2g = dists.min(dim=0).values.mean().item()
+    return {
+        "chamfer_gen2data": g2d,
+        "chamfer_data2gen": d2g,
+        "chamfer": (g2d + d2g) / 2.0,
+    }
 
 
 def compute_metrics(

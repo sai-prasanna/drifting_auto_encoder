@@ -75,6 +75,76 @@ def compute_drift(
     return compute_V(gen, pos, gen, temp, mask_self=True)
 
 
+def _wta_voronoi(
+    gen: torch.Tensor,
+    pos: torch.Tensor,
+    labels: torch.Tensor,
+    K: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute per-category centroids and hard Voronoi data assignment.
+
+    Args:
+        gen:    Generated samples (G, D)
+        pos:    Data samples (P, D)
+        labels: Category index per gen sample (G,)
+        K:      Number of categories
+
+    Returns:
+        centroids:   (K, D) per-category centroids
+        data_labels: (P,) Voronoi assignment of data points
+    """
+    device = gen.device
+    centroids = torch.zeros(K, gen.shape[1], device=device)
+    fallback = gen.mean(0)
+    for c in range(K):
+        m = labels == c
+        centroids[c] = gen[m].mean(0) if m.any() else fallback
+    data_labels = torch.cdist(pos, centroids).argmin(dim=1)
+    return centroids, data_labels
+
+
+def _wta_vpos(
+    gen: torch.Tensor,
+    pos: torch.Tensor,
+    labels: torch.Tensor,
+    data_labels: torch.Tensor,
+    K: int,
+    temp: float,
+) -> torch.Tensor:
+    """Per-class row-softmax V+ attraction."""
+    V_pos = torch.zeros_like(gen)
+    for c in range(K):
+        gen_mask = labels == c
+        if not gen_mask.any():
+            continue
+        data_mask = data_labels == c
+        gen_c = gen[gen_mask]
+        pos_c = pos[data_mask] if data_mask.any() else pos
+        k = torch.exp(-torch.cdist(gen_c, pos_c) / temp)
+        k = k / k.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        V_pos[gen_mask] = k @ pos_c
+    return V_pos
+
+
+def _wta_vneg(
+    gen: torch.Tensor,
+    temp: float,
+    gen_dists: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Global bidirectional (K_B) V- repulsion over all gen."""
+    G = gen.shape[0]
+    device = gen.device
+    if gen_dists is not None:
+        dist_neg = gen_dists + torch.eye(G, device=device) * 1e6
+    else:
+        dist_neg = torch.cdist(gen, gen) + torch.eye(G, device=device) * 1e6
+    logit = -dist_neg / temp
+    A_row = torch.softmax(logit, dim=1)
+    A_col = torch.softmax(logit, dim=0)
+    A = torch.sqrt(A_row * A_col)
+    return A @ gen
+
+
 def compute_drift_wta(
     gen: torch.Tensor,
     pos: torch.Tensor,
@@ -85,14 +155,8 @@ def compute_drift_wta(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """WTA drift: hard Voronoi assignment with global self-repulsion.
 
-    V+ per category: row-softmax kernel over assigned data only (pulls each
-    class toward its Voronoi partition of the data).
-    V- global: K_B bidirectional over all gen (spreads all gen, within-class
-    and cross-class alike) — same as mode=base.
-
-    Separate V+/V- avoids the K_B imbalance that arises when N_neg >> N_pos
-    (e.g. K=8 classes: 7x more neg than pos, joint softmax would make W_neg
-    dominate and push gen outside the data support).
+    V+ per category: row-softmax kernel over assigned data only.
+    V- global: K_B bidirectional over all gen.
 
     Args:
         gen:       Generated samples (G, D)
@@ -106,44 +170,137 @@ def compute_drift_wta(
         V:           Drift field (G, D)
         data_labels: Voronoi assignment of data points (P,)
     """
+    _, data_labels = _wta_voronoi(gen, pos, labels, K)
+    V_pos = _wta_vpos(gen, pos, labels, data_labels, K, temp)
+    V_neg = _wta_vneg(gen, temp, gen_dists)
+    return V_pos - V_neg, data_labels
+
+
+def compute_drift_wta_repel(
+    gen: torch.Tensor,
+    pos: torch.Tensor,
+    labels: torch.Tensor,
+    K: int,
+    temp: float,
+    alpha: float = 0.5,
+    gen_dists: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """H1: WTA + intra-class bidirectional-softmax repulsion.
+
+    Same V+/V- as WTA, plus V_intra: per-class K_B repulsion among
+    same-class generators to prevent within-class collapse.
+
+    V = V_pos - V_neg - alpha * V_intra
+    """
     device = gen.device
-    G = gen.shape[0]
+    _, data_labels = _wta_voronoi(gen, pos, labels, K)
+    V_pos = _wta_vpos(gen, pos, labels, data_labels, K, temp)
+    V_neg = _wta_vneg(gen, temp, gen_dists)
 
-    # Per-category centroids
-    centroids = torch.zeros(K, gen.shape[1], device=device)
-    fallback = gen.mean(0)
+    # V_intra: per-class bidirectional-softmax repulsion
+    V_intra = torch.zeros_like(gen)
     for c in range(K):
-        m = labels == c
-        centroids[c] = gen[m].mean(0) if m.any() else fallback
+        mask = labels == c
+        n_c = mask.sum().item()
+        if n_c < 2:
+            continue
+        gen_c = gen[mask]
+        dist_c = torch.cdist(gen_c, gen_c) + torch.eye(n_c, device=device) * 1e6
+        logit_c = -dist_c / temp
+        A_row = torch.softmax(logit_c, dim=1)
+        A_col = torch.softmax(logit_c, dim=0)
+        A_c = torch.sqrt(A_row * A_col)
+        V_intra[mask] = A_c @ gen_c  # weighted mean position of same-class gen
 
-    # Hard WTA: assign each data point to nearest centroid
-    data_labels = torch.cdist(pos, centroids).argmin(dim=1)
+    return V_pos - V_neg - alpha * V_intra, data_labels
 
-    # V+: per-class row-softmax attraction to assigned data
+
+def compute_drift_wta_soft(
+    gen: torch.Tensor,
+    pos: torch.Tensor,
+    labels: torch.Tensor,
+    K: int,
+    temp: float,
+    assign_temp: float = 0.5,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """H2: WTA with soft assignment for V+.
+
+    Instead of hard Voronoi, data points get soft weights over categories
+    via softmax(-dist / (assign_temp * temp)). V+ kernel is weighted by
+    soft assignment probabilities. V- is global K_B as usual.
+    Still returns hard data_labels for metrics.
+    """
+    centroids, data_labels = _wta_voronoi(gen, pos, labels, K)
+
+    # Soft assignment weights: (P, K)
+    dist_to_centroids = torch.cdist(pos, centroids)  # (P, K)
+    soft_weights = torch.softmax(-dist_to_centroids / (assign_temp * temp), dim=1)
+
+    # V+: per-class row-softmax attraction, weighted by soft assignment
+    V_pos = torch.zeros_like(gen)
+    for c in range(K):
+        gen_mask = labels == c
+        if not gen_mask.any():
+            continue
+        gen_c = gen[gen_mask]
+        # Weight each data point by its soft assignment to class c
+        w_c = soft_weights[:, c]  # (P,)
+        active = w_c > 1e-8
+        if not active.any():
+            continue
+        pos_active = pos[active]
+        w_active = w_c[active]
+        k = torch.exp(-torch.cdist(gen_c, pos_active) / temp)  # (G_c, P_active)
+        k = k * w_active.unsqueeze(0)  # weight by soft assignment
+        k = k / k.sum(dim=1, keepdim=True).clamp_min(1e-12)
+        V_pos[gen_mask] = k @ pos_active
+
+    V_neg = _wta_vneg(gen, temp)
+    return V_pos - V_neg, data_labels
+
+
+def compute_drift_wta_local(
+    gen: torch.Tensor,
+    pos: torch.Tensor,
+    labels: torch.Tensor,
+    K: int,
+    temp: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """H3: Two-level Voronoi — each generator pulls only its local data.
+
+    Level 1: data → category centroid (same as WTA).
+    Level 2: within each category, data → nearest individual generator.
+    Each gen_i pulls only its locally-assigned data subset.
+    V- is global K_B as usual.
+    """
+    _, data_labels = _wta_voronoi(gen, pos, labels, K)
+
+    # V+: two-level local assignment
     V_pos = torch.zeros_like(gen)
     for c in range(K):
         gen_mask = labels == c
         if not gen_mask.any():
             continue
         data_mask = data_labels == c
-        gen_c = gen[gen_mask]
-        pos_c = pos[data_mask] if data_mask.any() else pos
+        if not data_mask.any():
+            continue
+        gen_c = gen[gen_mask]  # (G_c, D)
+        pos_c = pos[data_mask]  # (P_c, D)
 
-        k = torch.exp(-torch.cdist(gen_c, pos_c) / temp)  # (G_c, P_c)
-        k = k / k.sum(dim=1, keepdim=True).clamp_min(1e-12)  # row-normalize
-        V_pos[gen_mask] = k @ pos_c  # weighted mean of data
+        # Level 2: assign each data point to nearest gen within this class
+        local_assign = torch.cdist(pos_c, gen_c).argmin(dim=1)  # (P_c,)
 
-    # V-: global bidirectional (K_B) repulsion over all gen — same as mode=base
-    if gen_dists is not None:
-        dist_neg = gen_dists + torch.eye(G, device=device) * 1e6
-    else:
-        dist_neg = torch.cdist(gen, gen) + torch.eye(G, device=device) * 1e6
-    logit = -dist_neg / temp
-    A_row = torch.softmax(logit, dim=1)
-    A_col = torch.softmax(logit, dim=0)
-    A = torch.sqrt(A_row * A_col)
-    V_neg = A @ gen  # (G, D) weighted position
+        # Each gen_i attracts only its locally-assigned data
+        gen_indices = gen_mask.nonzero(as_tuple=True)[0]
+        for i, gi in enumerate(gen_indices):
+            local_data = pos_c[local_assign == i]
+            if local_data.shape[0] == 0:
+                continue
+            k = torch.exp(-torch.cdist(gen[gi : gi + 1], local_data) / temp)  # (1, P_i)
+            k = k / k.sum(dim=1, keepdim=True).clamp_min(1e-12)
+            V_pos[gi] = (k @ local_data).squeeze(0)
 
+    V_neg = _wta_vneg(gen, temp)
     return V_pos - V_neg, data_labels
 
 

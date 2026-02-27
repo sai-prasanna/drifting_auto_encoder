@@ -40,11 +40,13 @@ class CatConfig:
 
 @dataclass
 class DriftConfig:
-    mode: str = "wta"  # base | wta | cohesion
+    mode: str = "wta"  # base | wta | wta_repel | wta_soft | wta_local | cohesion
     temperatures: list[float] = field(default_factory=lambda: [0.2])
     normalize_each_V: bool = False
     feature_space: str = "l2"  # l2 | raw
     diversity_strength: float = 0.0  # weight for spread-matching loss (0 = disabled)
+    intra_repel_strength: float = 0.5  # H1 wta_repel: intra-class K_B repulsion weight
+    assign_temp: float = 0.5  # H2 wta_soft: soft assignment temp (× drift temp)
 
 
 @dataclass

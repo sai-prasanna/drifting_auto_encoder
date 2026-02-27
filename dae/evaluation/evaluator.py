@@ -8,7 +8,13 @@ import torch.nn as nn
 from ..conditioning import CategoricalConditioner
 from ..config import ExperimentConfig
 from ..drift.loss import UnsupervisedDriftingLoss
-from .metrics import cluster_nmi, compute_fid, compute_metrics, separation_score
+from .metrics import (
+    chamfer_distance,
+    cluster_nmi,
+    compute_fid,
+    compute_metrics,
+    separation_score,
+)
 
 
 class MetricsEvaluator:
@@ -76,6 +82,11 @@ class MetricsEvaluator:
             feat_gen = self.loss_fn.get_features(x_gen)
             labels = self.conditioner.get_labels(z_cond)[:, 0]
             info["separation_score"] = separation_score(feat_gen, labels)
+
+        # Chamfer distance (toy only — cheap 2D point cloud metric)
+        if self.is_toy:
+            x_data = data_sampler.sample(n)
+            info.update(chamfer_distance(x_gen, x_data))
 
         # NMI (requires ground-truth labels from image dataset)
         if self.mcfg.compute_nmi and hasattr(data_sampler, "sample_with_labels"):

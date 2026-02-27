@@ -106,3 +106,14 @@ WTA better for blobs, cohesion better for manifold geometry. Note: WTA required 
 ### 006 · wta_diversity
 
 **H:** Adding a spread-matching diversity loss `L_div = (1/K) Σ_c (mean_pairwise_dist(gen_c) − mean_pairwise_dist(data_c))²` with `diversity_strength=0.1` prevents within-class collapse (all gen_c identical) observed in 004. On toy checkerboard K=4, gen should spread within each Voronoi cell. On MNIST conv K=10, loss should stay above ~1e-2 (not collapse to ~1e-6) and samples per class should show visible diversity.
+
+---
+
+### 007 · wta_collapse
+
+**H:** Three alternative approaches to fix within-class collapse (004) in WTA K>1, tested on 5 toy datasets:
+- **H1 `wta_repel`**: Add intra-class K_B repulsion (`V = V+ - V- - α·V_intra`, α=0.5). Same-class generators repel each other, preventing collapse to a single point.
+- **H2 `wta_soft`**: Soft Voronoi assignment (`softmax(-dist/τ_assign)` instead of hard argmin). Smoother gradients at category boundaries should stabilize training.
+- **H3 `wta_local`**: Two-level Voronoi — within each category, each generator pulls only its locally-assigned data subset. Forces generators to specialize on different data subregions.
+
+Compare on `separation_score` (category quality), `intra_l2_mean` (collapse detector), `chamfer` (generation quality).
