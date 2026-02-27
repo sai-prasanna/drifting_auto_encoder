@@ -117,3 +117,29 @@ WTA better for blobs, cohesion better for manifold geometry. Note: WTA required 
 - **H3 `wta_local`**: Two-level Voronoi — within each category, each generator pulls only its locally-assigned data subset. Forces generators to specialize on different data subregions.
 
 Compare on `separation_score` (category quality), `intra_l2_mean` (collapse detector), `chamfer` (generation quality).
+
+---
+
+### 008 · latent_partition
+
+**H:** Replace categorical codes with a low-dim continuous Gaussian latent (noise_dim ∈ {1,2,3,4}, no categories). A smooth MLP f: R^d → R² **must** partition latent space into contiguous regions mapping to distinct modes, because it cannot jump between separated clusters without crossing the gap (where V⁻ repulsion penalizes). This gives disentanglement as a topological consequence of smoothness, not as an explicit objective. Test on 6 toy distributions × 4 latent dims, mode=base, T=0.1, 30k steps.
+
+**Outcome:** ✅ Works brilliantly for 1D and 2D on all toy datasets.
+
+- **1D**: R partitions into contiguous intervals per mode. two_moons: clean binary split (z<0 → moon 1, z>0 → moon 2). eight_gaussians: 8 ordered intervals threaded through all blobs. two_spirals: ordered by angle along each arm. Traversal curves show smooth, continuous mappings.
+- **2D**: z₀ and z₁ pick up different factors of variation without any disentanglement objective. eight_gaussians: z₀ ≈ x-position, z₁ ≈ y-position (near-identity map). four_circles: one dim encodes radius, other encodes angle. checkerboard: z₀/z₁ align with the grid axes.
+- **3D/4D**: Extra dims are redundant for 2D data — traversals show the network learns to mostly ignore them or use them for minor adjustments.
+
+**Decision:** Low-dim continuous latent + smoothness gives disentanglement for free. This is more fundamental than WTA/categories — it's pure geometry. The latent topology mirrors the data topology because the network is forced to be a (locally) smooth map.
+
+Also launched **008b**: 2D Gaussian latent → MNIST via conv decoder (job 2390531). Should produce a "digit atlas" — a 2D map where each region decodes to a different digit class.
+
+**Ideas for future experiments (→ exp 009):**
+
+1. **Annealing continuous → discrete**: Start with a soft K-simplex (Gumbel-Softmax, τ=1) and anneal τ→0 over training. Early on, smooth gradients everywhere; as τ drops, assignments crystallize into hard categories. The drifting loss pushes soft clusters apart, annealing sharpens them.
+2. **Temperature schedule on V+ kernel**: Anneal drift temperature from large (coarse attraction) to small (fine-grained). Simulated annealing on the assignment problem — no new components, just a schedule.
+3. **VQ on top of continuous latent**: Start with 2D Gaussian (which works), then add a VQ layer that snaps 2D points to K learned codebook vectors, with commitment loss annealed 0→1.
+
+These ideas come from the observation that the continuous latent naturally discovers the right partition — the question is how to discretize it post-hoc or gradually. The smooth → sharp transition avoids the chicken-and-egg problem of categorical assignment (no gradient signal to decide which category owns which mode at init).
+
+**H (008b, MNIST decoder scaling):** A 2D Gaussian latent into MNIST is fundamentally limited by the 2D bottleneck (~10-20D intrinsic manifold squeezed to 2D), not by decoder capacity. Bigger decoders (deeper conv, DIT) will make individual digits sharper but won't fix coverage — the atlas will have gaps and mode blending at boundaries regardless. Testing: conv (3 deconv, ~800k), deeper conv (5+ layers), DIT-Tiny (26M).

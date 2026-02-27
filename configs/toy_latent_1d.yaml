@@ -1,0 +1,31 @@
+data:
+  dataset: two_moons
+  batch_size: 2048
+
+model:
+  arch: mlp
+  noise_dim: 1        # 1D latent — the key idea
+  hidden_dim: 256
+  out_dim: 2
+
+categorical:
+  n_categoricals: 1
+  n_classes: 1         # no categories, just continuous latent
+
+drift:
+  mode: base
+  temperatures: [0.1]
+  normalize_each_V: false
+  feature_space: raw
+
+training:
+  steps: 30000
+  lr: 1.0e-3
+  gen_batch_size: 2048
+  seed: 42
+
+logging:
+  log_interval: 100
+  viz_interval: 1000
+  save_interval: 5000
+  output_dir: outputs/008_latent_partition

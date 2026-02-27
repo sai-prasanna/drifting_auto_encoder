@@ -9,6 +9,7 @@ import torch.nn as nn
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
 
 from ..conditioning import CategoricalConditioner
 
@@ -54,6 +55,105 @@ def visualize_toy(
     ax.set_aspect("equal")
     ax.set_xticks([])
     ax.set_yticks([])
+    fig.tight_layout()
+    return fig
+
+
+def visualize_toy_latent(
+    model: nn.Module,
+    data_sampler,
+    conditioner: CategoricalConditioner,
+    noise_dim: int,
+    device: torch.device,
+    step: int,
+    n_vis: int = 2048,
+    n_curve: int = 500,
+) -> plt.Figure:
+    """Visualize d-dim latent → 2D output.
+
+    Top row: d scatter plots, each colored by z_i.
+    Bottom row: d traversal curves (sweep z_i, others=0).
+    """
+    model.eval()
+    cond_dim = conditioner.cond_dim
+    d = noise_dim
+
+    gt = data_sampler.sample(n_vis).cpu().numpy()
+
+    # --- Random samples ---
+    z_noise = torch.randn(n_vis, d, device=device)
+    z_cond = torch.ones(n_vis, cond_dim, device=device)
+    with torch.no_grad():
+        samples = model(z_noise, z_cond).cpu().numpy()
+    z_cpu = z_noise.cpu().numpy()
+
+    # Layout: 2 rows × d cols
+    fig, axes = plt.subplots(2, d, figsize=(5 * d, 10), squeeze=False)
+
+    # --- Top row: scatter colored by each z_i ---
+    for dim_i in range(d):
+        ax = axes[0, dim_i]
+        ax.scatter(gt[:, 0], gt[:, 1], s=2, alpha=0.15, c="black")
+        sc = ax.scatter(
+            samples[:, 0],
+            samples[:, 1],
+            s=4,
+            alpha=0.5,
+            c=z_cpu[:, dim_i],
+            cmap="coolwarm",
+            vmin=-3,
+            vmax=3,
+        )
+        fig.colorbar(sc, ax=ax, label=f"z{dim_i}", shrink=0.8)
+        title = f"Step {step} — z{dim_i}" if dim_i == 0 else f"z{dim_i}"
+        ax.set_title(title)
+        ax.set_aspect("equal")
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    # --- Bottom row: traversal per dim (sweep z_i, others=0) ---
+    n_pts = n_curve
+    z_sweep = torch.linspace(-3, 3, n_pts, device=device)
+
+    for dim_i in range(d):
+        ax = axes[1, dim_i]
+        ax.scatter(gt[:, 0], gt[:, 1], s=2, alpha=0.15, c="black")
+
+        z_in = torch.zeros(n_pts, d, device=device)
+        z_in[:, dim_i] = z_sweep
+        z_c = torch.ones(n_pts, cond_dim, device=device)
+        with torch.no_grad():
+            curve = model(z_in, z_c).cpu().numpy()
+        z_vals = z_sweep.cpu().numpy()
+
+        # Colored line
+        points = curve.reshape(-1, 1, 2)
+        segments = np.concatenate([points[:-1], points[1:]], axis=1)
+        lc = LineCollection(
+            segments,
+            cmap="coolwarm",
+            norm=plt.Normalize(-3, 3),
+            alpha=0.8,
+        )
+        lc.set_array(z_vals[:-1])
+        lc.set_linewidth(2)
+        ax.add_collection(lc)
+        ax.scatter(
+            curve[:, 0],
+            curve[:, 1],
+            s=6,
+            c=z_vals,
+            cmap="coolwarm",
+            vmin=-3,
+            vmax=3,
+            zorder=5,
+        )
+        ax.set_title(f"Traverse z{dim_i}")
+        ax.set_aspect("equal")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.autoscale_view()
+
     fig.tight_layout()
     return fig
 
@@ -133,5 +233,47 @@ def visualize_images(
     else:
         ax.imshow(grid)
     ax.set_title(f"Step {step}")
+    ax.axis("off")
+    return fig
+
+
+def visualize_image_latent_grid(
+    model: nn.Module,
+    conditioner: CategoricalConditioner,
+    noise_dim: int,
+    device: torch.device,
+    step: int,
+    grid_size: int = 20,
+    z_range: float = 3.0,
+) -> plt.Figure:
+    """Decode a uniform 2D grid over z₀×z₁ (others=0) into images.
+
+    Produces a grid_size × grid_size atlas showing how the 2D latent
+    space maps to generated images. Axes are z₀ (horizontal) and z₁ (vertical).
+    """
+    model.eval()
+    cond_dim = conditioner.cond_dim
+
+    z0 = torch.linspace(-z_range, z_range, grid_size)
+    z1 = torch.linspace(-z_range, z_range, grid_size)
+    # grid: z1 top-to-bottom (rows), z0 left-to-right (cols)
+    grid_z1, grid_z0 = torch.meshgrid(z1.flip(0), z0, indexing="ij")
+    z_in = torch.zeros(grid_size * grid_size, noise_dim, device=device)
+    z_in[:, 0] = grid_z0.reshape(-1).to(device)
+    if noise_dim >= 2:
+        z_in[:, 1] = grid_z1.reshape(-1).to(device)
+    z_c = torch.ones(grid_size * grid_size, cond_dim, device=device)
+
+    with torch.no_grad():
+        images = model(z_in, z_c).cpu()
+
+    grid = make_image_grid(images, nrow=grid_size, padding=1)
+
+    fig, ax = plt.subplots(figsize=(12, 12))
+    if grid.ndim == 2:
+        ax.imshow(grid, cmap="gray")
+    else:
+        ax.imshow(grid)
+    ax.set_title(f"Step {step} — 2D latent atlas (z₀ ↔, z₁ ↕)")
     ax.axis("off")
     return fig

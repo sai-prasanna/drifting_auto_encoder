@@ -13,7 +13,12 @@ from ..config import ExperimentConfig, save_config
 from ..data import DataSampler
 from ..drift.loss import UnsupervisedDriftingLoss
 from ..evaluation.evaluator import MetricsEvaluator
-from ..evaluation.visualization import visualize_images, visualize_toy
+from ..evaluation.visualization import (
+    visualize_image_latent_grid,
+    visualize_images,
+    visualize_toy,
+    visualize_toy_latent,
+)
 from ..utils import count_params
 from .ema import EMA
 from .scheduler import WarmupLRScheduler
@@ -65,6 +70,10 @@ class Trainer:
             )
 
         self.is_toy = cfg.model.arch == "mlp" and cfg.model.out_dim == 2
+        self.is_latent_toy = self.is_toy and conditioner.n_classes == 1
+        self.is_latent_image = (
+            not self.is_toy and conditioner.n_classes == 1 and cfg.model.noise_dim <= 2
+        )
 
         # Metrics evaluator
         self.evaluator = MetricsEvaluator(
@@ -212,10 +221,27 @@ class Trainer:
         self.model.eval()
         cfg = self.cfg
 
-        if self.is_toy:
+        if self.is_latent_toy:
+            fig = visualize_toy_latent(
+                self.model,
+                self.data_sampler,
+                self.conditioner,
+                cfg.model.noise_dim,
+                self.device,
+                step,
+            )
+        elif self.is_toy:
             fig = visualize_toy(
                 self.model,
                 self.data_sampler,
+                self.conditioner,
+                cfg.model.noise_dim,
+                self.device,
+                step,
+            )
+        elif self.is_latent_image:
+            fig = visualize_image_latent_grid(
+                self.model,
                 self.conditioner,
                 cfg.model.noise_dim,
                 self.device,
