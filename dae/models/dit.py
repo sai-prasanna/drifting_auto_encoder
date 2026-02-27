@@ -167,6 +167,32 @@ class PatchEmbed(nn.Module):
 
 
 # ---------------------------------------------------------------------------
+# Style embedder (per-sample stochastic conditioning, from drifting-model)
+# ---------------------------------------------------------------------------
+
+
+class StyleEmbedder(nn.Module):
+    """Random per-sample conditioning from a learned codebook.
+
+    Samples `num_tokens` random indices into a codebook of `codebook_size`
+    learnable D-dim vectors, sums them -> (B, D).  The codebook is trained
+    end-to-end; diversity comes from random sampling at both train and inference.
+    """
+
+    def __init__(self, hidden_size: int, num_tokens: int = 32, codebook_size: int = 64):
+        super().__init__()
+        self.num_tokens = num_tokens
+        self.codebook_size = codebook_size
+        self.codebook = nn.Embedding(codebook_size, hidden_size)
+
+    def forward(self, batch_size: int, device: torch.device) -> torch.Tensor:
+        idx = torch.randint(
+            0, self.codebook_size, (batch_size, self.num_tokens), device=device
+        )
+        return self.codebook(idx).sum(dim=1)  # (B, D)
+
+
+# ---------------------------------------------------------------------------
 # Categorical embedder (replaces LabelEmbedder + AlphaEmbedder)
 # ---------------------------------------------------------------------------
 
@@ -205,6 +231,7 @@ class DriftDiT(nn.Module):
         mlp_ratio: float = 4.0,
         cond_dim: int = 20,  # N * K
         num_register_tokens: int = 8,
+        use_style_embed: bool = False,
     ):
         super().__init__()
         self.img_size = img_size
@@ -226,6 +253,9 @@ class DriftDiT(nn.Module):
         )
 
         self.cond_embed = CategoricalEmbedder(cond_dim, hidden_size)
+        self.use_style_embed = use_style_embed
+        if use_style_embed:
+            self.style_embed = StyleEmbedder(hidden_size)
         self.blocks = nn.ModuleList(
             [DiTBlock(hidden_size, num_heads, mlp_ratio) for _ in range(depth)]
         )
@@ -267,6 +297,8 @@ class DriftDiT(nn.Module):
         x = torch.cat([register, x], dim=1)
         rope_cos, rope_sin = self.rope(x, x.shape[1])
         c = self.cond_embed(z_cond)
+        if self.use_style_embed:
+            c = c + self.style_embed(B, z_noise.device)
         for block in self.blocks:
             x = block(x, c, rope_cos, rope_sin)
         x = x[:, self.num_register_tokens :, :]
@@ -274,7 +306,9 @@ class DriftDiT(nn.Module):
         return self.unpatchify(x)
 
 
-def DriftDiT_Tiny(img_size=32, in_channels=3, cond_dim=20, **kwargs):
+def DriftDiT_Tiny(
+    img_size=32, in_channels=3, cond_dim=20, use_style_embed=False, **kwargs
+):
     return DriftDiT(
         img_size=img_size,
         patch_size=4,
@@ -283,11 +317,14 @@ def DriftDiT_Tiny(img_size=32, in_channels=3, cond_dim=20, **kwargs):
         depth=6,
         num_heads=4,
         cond_dim=cond_dim,
+        use_style_embed=use_style_embed,
         **kwargs,
     )
 
 
-def DriftDiT_Small(img_size=32, in_channels=3, cond_dim=20, **kwargs):
+def DriftDiT_Small(
+    img_size=32, in_channels=3, cond_dim=20, use_style_embed=False, **kwargs
+):
     return DriftDiT(
         img_size=img_size,
         patch_size=4,
@@ -296,5 +333,6 @@ def DriftDiT_Small(img_size=32, in_channels=3, cond_dim=20, **kwargs):
         depth=8,
         num_heads=6,
         cond_dim=cond_dim,
+        use_style_embed=use_style_embed,
         **kwargs,
     )

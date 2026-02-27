@@ -15,13 +15,11 @@ categorical:
 drift:
   temperatures: [0.05]
   normalize_each_V: false
-  feature_space: pixel
+  feature_space: raw
 
 cohesion:
   cohesion_strength: 0.1
   separation_strength: 0.0
-  attract_data: 1.0
-  repel_gen: 1.0
 
 training:
   steps: 5000

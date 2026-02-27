@@ -21,8 +21,6 @@ drift:
 cohesion:
   cohesion_strength: 0.5
   separation_strength: 0.0
-  attract_data: 1.0
-  repel_gen: 1.0
 
 training:
   steps: 30000

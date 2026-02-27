@@ -1,6 +1,14 @@
 """Core drifting field computation.
 
-Uses bidirectional softmax normalization (Algorithm 2 from the drifting paper).
+Mirrors the reference drifting-model/drifting.py (Algorithm 2).
+
+Key function: compute_V(x, y_pos, y_neg, temp) — the general form where
+y_pos and y_neg can be different sets, enabling both unconditional and
+class-conditional use-cases.
+
+  mode=base : compute_V(gen, data, gen,   T)  -- self-repulsion
+  mode=wta  : compute_V(gen_c, pos_c, other_gen, T) per category -- cross-class repulsion
+  mode=cohesion: compute_V(gen, data, gen, T) + cohesion terms
 """
 
 from __future__ import annotations
@@ -8,63 +16,63 @@ from __future__ import annotations
 import torch
 
 
-def compute_drift(
-    gen: torch.Tensor,
-    pos: torch.Tensor,
-    temp: float = 0.05,
-    attract_data: float = 1.0,
-    repel_gen: float = 1.0,
+def compute_V(
+    x: torch.Tensor,
+    y_pos: torch.Tensor,
+    y_neg: torch.Tensor,
+    temp: float,
+    mask_self: bool = False,
 ) -> torch.Tensor:
-    """Compute base drift field V using bidirectional softmax normalization.
+    """Algorithm 2 from paper: K_B joint-normalized drift field.
 
-    Algorithm 2 from the drifting paper: geometric mean of row & col softmax.
+    V(x_i) = weighted_mean(y_pos) - weighted_mean(y_neg),
+    where weights use the geometric mean of row/col softmax over [y_pos, y_neg].
 
     Args:
-        gen: Generated samples (G, D)
-        pos: Data samples (P, D)
-        temp: Kernel temperature
-        attract_data: Weight for data-attraction drift
-        repel_gen: Weight for gen-repulsion drift
+        x:        Query points (N, D)
+        y_pos:    Attract x toward these (N_pos, D)
+        y_neg:    Repel x from these (N_neg, D)
+        temp:     Kernel temperature
+        mask_self: If True and N == N_neg, mask x_i == y_neg_i diagonal
 
     Returns:
-        V: Drift field (G, D)
+        V: Drift field (N, D)
     """
-    G = gen.shape[0]
+    N = x.shape[0]
+    N_pos = y_pos.shape[0]
+    device = x.device
 
-    dist_pos = torch.cdist(gen, pos, p=2)
-    dist_neg = torch.cdist(gen, gen, p=2)
-    dist_neg = dist_neg + torch.eye(G, device=gen.device) * 1e6
+    dist_pos = torch.cdist(x, y_pos, p=2)  # (N, N_pos)
+    dist_neg = torch.cdist(x, y_neg, p=2)  # (N, N_neg)
 
-    logit = torch.cat([-dist_pos / temp, -dist_neg / temp], dim=1)
+    if mask_self and N == y_neg.shape[0]:
+        dist_neg = dist_neg + torch.eye(N, device=device) * 1e6
 
-    A_row = torch.softmax(logit, dim=1)
-    A_col = torch.softmax(logit, dim=0)
-    A = torch.sqrt(A_row * A_col)
+    logit = torch.cat([-dist_pos / temp, -dist_neg / temp], dim=1)  # (N, N_pos+N_neg)
 
-    A_pos = A[:, : pos.shape[0]]
-    A_neg = A[:, pos.shape[0] :]
+    A_row = torch.softmax(logit, dim=1)  # row softmax (over y)
+    A_col = torch.softmax(logit, dim=0)  # col softmax (over x)
+    A = torch.sqrt(A_row * A_col)  # K_B: geometric mean
+
+    A_pos = A[:, :N_pos]
+    A_neg = A[:, N_pos:]
 
     W_pos = A_pos * A_neg.sum(dim=1, keepdim=True)
     W_neg = A_neg * A_pos.sum(dim=1, keepdim=True)
 
-    return attract_data * (W_pos @ pos) - repel_gen * (W_neg @ gen)
+    return W_pos @ y_pos - W_neg @ y_neg
 
 
-def _compute_drift_notebook(gen, pos, temp, attract_data, repel_gen):
-    """TEMPORARY: exact notebook raw-exp kernel for debugging."""
-    targets = torch.cat([gen, pos], dim=0)
-    G = gen.shape[0]
-    dist = torch.cdist(gen, targets)
-    dist[:, :G].fill_diagonal_(1e6)
-    kernel = (-dist / temp).exp()
-    normalizer = kernel.sum(dim=-1, keepdim=True) * kernel.sum(dim=-2, keepdim=True)
-    normalizer = normalizer.clamp_min(1e-12).sqrt()
-    nk = kernel / normalizer
-    pos_coeff = nk[:, G:] * nk[:, :G].sum(dim=-1, keepdim=True)
-    neg_coeff = nk[:, :G] * nk[:, G:].sum(dim=-1, keepdim=True)
-    return attract_data * (pos_coeff @ targets[G:]) - repel_gen * (
-        neg_coeff @ targets[:G]
-    )
+def compute_drift(
+    gen: torch.Tensor,
+    pos: torch.Tensor,
+    temp: float,
+) -> torch.Tensor:
+    """Unconditional drift: y_neg = gen (self-repulsion).
+
+    Convenience wrapper for compute_V used in mode=base.
+    """
+    return compute_V(gen, pos, gen, temp, mask_self=True)
 
 
 def compute_drift_wta(
@@ -74,20 +82,29 @@ def compute_drift_wta(
     K: int,
     temp: float,
 ) -> torch.Tensor:
-    """WTA drift: hard Voronoi assignment of data to nearest category centroid.
+    """WTA drift: hard Voronoi assignment with global self-repulsion.
+
+    V+ per category: row-softmax kernel over assigned data only (pulls each
+    class toward its Voronoi partition of the data).
+    V- global: K_B bidirectional over all gen (spreads all gen, within-class
+    and cross-class alike) — same as mode=base.
+
+    Separate V+/V- avoids the K_B imbalance that arises when N_neg >> N_pos
+    (e.g. K=8 classes: 7x more neg than pos, joint softmax would make W_neg
+    dominate and push gen outside the data support).
 
     Args:
-        gen: Generated samples, L2-normalised (G, D)
-        pos: Data samples, L2-normalised (P, D)
+        gen:    Generated samples (G, D)
+        pos:    Data samples (P, D)
         labels: Category index per gen sample (G,)
-        K: Number of categories
-        temp: Kernel temperature
+        K:      Number of categories
+        temp:   Kernel temperature
 
     Returns:
         V: Drift field (G, D)
     """
-    G = gen.shape[0]
     device = gen.device
+    G = gen.shape[0]
 
     # Per-category centroids
     centroids = torch.zeros(K, gen.shape[1], device=device)
@@ -99,7 +116,7 @@ def compute_drift_wta(
     # Hard WTA: assign each data point to nearest centroid
     data_labels = torch.cdist(pos, centroids).argmin(dim=1)
 
-    # V+ per category: row-softmax kernel-weighted mean of assigned data
+    # V+: per-class row-softmax attraction to assigned data
     V_pos = torch.zeros_like(gen)
     for c in range(K):
         gen_mask = labels == c
@@ -108,15 +125,18 @@ def compute_drift_wta(
         data_mask = data_labels == c
         gen_c = gen[gen_mask]
         pos_c = pos[data_mask] if data_mask.any() else pos
-        k = torch.exp(-torch.cdist(gen_c, pos_c) / temp)
-        k = k / k.sum(dim=1, keepdim=True).clamp_min(1e-12)
-        V_pos[gen_mask] = k @ pos_c
 
-    # V- global: bidirectional softmax repulsion
+        k = torch.exp(-torch.cdist(gen_c, pos_c) / temp)  # (G_c, P_c)
+        k = k / k.sum(dim=1, keepdim=True).clamp_min(1e-12)  # row-normalize
+        V_pos[gen_mask] = k @ pos_c  # weighted mean of data
+
+    # V-: global bidirectional (K_B) repulsion over all gen — same as mode=base
     dist_neg = torch.cdist(gen, gen) + torch.eye(G, device=device) * 1e6
     logit = -dist_neg / temp
-    A = torch.sqrt(torch.softmax(logit, dim=1) * torch.softmax(logit, dim=0))
-    V_neg = A @ gen
+    A_row = torch.softmax(logit, dim=1)
+    A_col = torch.softmax(logit, dim=0)
+    A = torch.sqrt(A_row * A_col)
+    V_neg = A @ gen  # (G, D) weighted position
 
     return V_pos - V_neg
 
@@ -128,29 +148,23 @@ def compute_drift_conditional(
     temp: float = 0.05,
     cohesion_strength: float = 0.1,
     separation_strength: float = 0.0,
-    attract_data: float = 1.0,
-    repel_gen: float = 1.0,
 ) -> torch.Tensor:
-    """Drift with class-conditioned intra-particle cohesion/separation.
+    """Cohesion drift: base compute_V + intra-particle cohesion/separation.
 
-    V_total = attract_data * V+ - repel_gen * V-       (base: attract data, repel gen)
-            + cohesion_strength * V_same                (attract toward same-label centroid)
-            - separation_strength * V_diff              (repel from diff-label centroid)
+    V_total = V_base + cohesion_strength * V_same - separation_strength * V_diff
 
     Args:
-        gen: Generated samples (G, D)
-        pos: Data samples (P, D)
-        cond: One-hot conditioning vectors (G, C)
-        temp: Kernel temperature
-        cohesion_strength: Attract same-code particles toward centroid
-        separation_strength: Repel diff-code particles from centroid
-        attract_data: Weight for data-attraction drift
-        repel_gen: Weight for gen-repulsion drift
+        gen:                  Generated samples (G, D)
+        pos:                  Data samples (P, D)
+        cond:                 One-hot conditioning vectors (G, C)
+        temp:                 Kernel temperature
+        cohesion_strength:    Attract same-code particles toward centroid
+        separation_strength:  Repel diff-code particles from centroid
 
     Returns:
         V: Drift vectors (G, D)
     """
-    V_base = compute_drift(gen, pos, temp, attract_data, repel_gen)
+    V_base = compute_drift(gen, pos, temp)
 
     if cohesion_strength == 0.0 and separation_strength == 0.0:
         return V_base

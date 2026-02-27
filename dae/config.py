@@ -29,6 +29,7 @@ class ModelConfig:
     noise_dim: int = 32
     hidden_dim: int = 256
     out_dim: int = 2  # 2 for toy, C*H*W for images (set automatically)
+    use_style_embed: bool = False  # DIT only: per-sample stochastic style conditioning
 
 
 @dataclass
@@ -39,18 +40,16 @@ class CatConfig:
 
 @dataclass
 class DriftConfig:
-    mode: str = "wta"  # wta | cohesion
+    mode: str = "wta"  # base | wta | cohesion
     temperatures: list[float] = field(default_factory=lambda: [0.2])
     normalize_each_V: bool = False
-    feature_space: str = "l2"  # l2 | pixel
+    feature_space: str = "l2"  # l2 | raw
 
 
 @dataclass
 class CohesionConfig:
     cohesion_strength: float = 0.1  # attract same-code particles toward centroid
     separation_strength: float = 0.0  # repel diff-code particles from centroid
-    attract_data: float = 1.0  # weight for base drift: attract toward data
-    repel_gen: float = 1.0  # weight for base drift: repel from other gen
 
 
 @dataclass
@@ -113,7 +112,9 @@ def _dict_to_config(d: dict) -> ExperimentConfig:
         section_cls = type(getattr(cfg, section_name))
         section_dict = d.get(section_name, {})
         if section_dict:
-            setattr(cfg, section_name, section_cls(**section_dict))
+            valid = {f.name for f in fields(section_cls)}
+            filtered = {k: v for k, v in section_dict.items() if k in valid}
+            setattr(cfg, section_name, section_cls(**filtered))
     return cfg
 
 

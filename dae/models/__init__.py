@@ -35,12 +35,14 @@ def build_model(cfg: ExperimentConfig) -> nn.Module:
             img_size=cfg.data.img_size,
             in_channels=cfg.data.in_channels,
             cond_dim=cond_dim,
+            use_style_embed=cfg.model.use_style_embed,
         )
     elif arch == "dit-small":
         return DriftDiT_Small(
             img_size=cfg.data.img_size,
             in_channels=cfg.data.in_channels,
             cond_dim=cond_dim,
+            use_style_embed=cfg.model.use_style_embed,
         )
     else:
         raise ValueError(

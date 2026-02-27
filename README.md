@@ -1,138 +1,102 @@
 # Drifting Auto-Encoder
 
-Unsupervised disentangled representation learning via **Drifting Models** ([arxiv:2602.04770](https://arxiv.org/abs/2602.04770)).
+Unsupervised categorical representation learning using Drifting Models ([arxiv:2602.04770](https://arxiv.org/abs/2602.04770)).
 
-## Core Idea
-
-Standard drifting trains a generator `f: R^C → R^D` by minimising a drift field loss:
-
-```
-L = E[||V(f(ε))||²]    (stop-gradient target: f(ε) + V)
-```
-
-where `V = V+ - V-` is an anti-symmetric field that attracts generated samples toward real data and repels them from each other. The key property: **C ≠ D is allowed** — the input/output dimensions are decoupled, unlike flow matching or diffusion.
-
-### Our Extension: Unsupervised Categorical Conditioning
-
-We condition the generator on **learnable categorical codes** (one-hot vectors sampled uniformly) instead of class labels. A **cohesion loss** then attracts generated samples with the same code toward each other's kernel-weighted centroid:
-
-```
-V_total = V+ - V-                          (base drift)
-        + cohesion_strength * V_same        (same-code particles cluster together)
-        - separation_strength * V_diff      (optional: push different codes apart)
-```
-
-This forces the model to **self-organise**: each categorical value spontaneously learns to generate one mode of the data distribution. No labels required.
-
-## Goals
-
-- **Phase 1 (done):** Replicate the conditional drifting experiments from the notebook on toy 2D datasets. Verify that each categorical code maps to a distinct spatial mode.
-- **Phase 2 (todo):** Scale to images (MNIST, CIFAR-10). Use multi-scale feature spaces and pretrained encoders as in the official repo.
-- **Phase 3 (open question):** Multi-categorical disentanglement — can we learn `K` independent categorical codes where each captures a different factor of variation? Currently undefined; the interaction between multiple cohesion terms is unexplored.
-
-## Results on Toy Datasets
-
-All experiments use `n_categoricals=1`, matching notebook params exactly.
-
-### Four Circles — Exact Replication Config
-
-The four concentric rings experiment requires careful parameter matching to avoid degenerate solutions (two codes collapsing to the innermost ring). The following config replicates the notebook result cleanly:
-
-```bash
-uv run python -m dae \
-  --data.dataset=four_circles \
-  --categorical.n_classes=4 \
-  --training.steps=20000 \
-  --training.lr=0.001 \
-  --training.seed=42 \
-  --drift.temperatures=0.1 \
-  --cohesion.cohesion_strength=0.1 \
-  --cohesion.separation_strength=0.0 \
-  --cohesion.attract_data=1.0 \
-  --cohesion.repel_gen=1.0 \
-  --logging.output_dir=outputs/four_circles_dae
-```
-
-Key details:
-- **Kernel**: raw-exp normalization (`_compute_drift_notebook` in `drift/core.py`), not softmax — the softmax variant boosts far-away particle weights artificially, which hurts concentric ring separation.
-- **Seed timing**: seed must be set before model init (done in `train.py`) so weight initialization matches.
-- **Cond sampling**: one-hot codes generated on CPU then moved to device, matching the notebook's RNG stream.
-- **temp=0.1**: low enough that the kernel is effectively local (cross-ring weight ≈ `exp(-1.5/0.1) ≈ 3e-7 ≈ 0`). Initialization matters — with a bad seed the inner ring can trap two codes.
-
-| Dataset | n_classes | Steps | Temp | Status |
-|---------|-----------|-------|------|--------|
-| Checkerboard | 8 | 5000 | 0.05 | ✓ clean 1:1 |
-| Two Moons | 2 | 5000 | 0.05 | ✓ clean 1:1 |
-| Bars (2 bars) | 2 | 10000 | 0.5 | ✓ clean 1:1 |
-| Spirals | 2 | 5000 | 0.1 | ✓ clean 1:1 |
-| Eight Gaussians | 8 | 5000 | 0.1 | ✓ mostly 1:1 |
-| Four Circles | 4 | 20000 | 0.1 | ✓ clean 1:1 (see note below) |
-
-## Package Structure
-
-```
-dae/
-  config.py           — Nested dataclasses, CLI dot-notation, YAML I/O
-  conditioning.py     — CategoricalConditioner: sample one-hot codes
-  train.py            — Entrypoint (python -m dae)
-  data/
-    toy.py            — 9 toy 2D samplers
-    images.py         — MNIST / CIFAR-10 infinite DataLoader
-  models/
-    mlp.py            — CondMLP for toy experiments
-    conv.py           — ConvDecoder for MNIST
-    dit.py            — DriftDiT (full DiT with categorical conditioning)
-  drift/
-    core.py           — compute_drift, compute_drift_conditional
-    loss.py           — UnsupervisedDriftingLoss
-    normalization.py  — normalize_features, normalize_drift (for image experiments)
-  training/
-    trainer.py        — Step-based training loop with EMA, viz, checkpointing
-    ema.py            — EMA shadow model
-    scheduler.py      — Linear warmup LR scheduler
-  evaluation/
-    metrics.py        — categorical_usage_entropy, code_conditioned_variance_ratio
-    visualization.py  — Toy scatter plots, image grids
-  configs/
-    toy_checkerboard.yaml
-    toy_swiss_roll.yaml
-    mnist.yaml
-```
+Generator `f: noise + optional category code → data`. Single-step inference (1-NFE). Categories emerge unsupervised via WTA or cohesion drift.
 
 ## Usage
 
 ```bash
-# Install
-uv pip install -e ".[dev]"
+# Train
+uv run python -m dae.train --config configs/<name>.yaml [section.field=value ...]
 
-# Run a toy experiment
-uv run python -m dae --config dae/configs/toy_checkerboard.yaml
+# Submit cluster job
+sbatch experiments/<NNN_name>.sh
 
-# Override params from CLI
-uv run python -m dae \
-  --data.dataset=two_moons \
-  --categorical.n_classes=2 \
-  --training.steps=5000 \
-  --drift.temperatures=0.05 \
-  --cohesion.cohesion_strength=0.1 \
-  --logging.output_dir=outputs/two_moons
-
-# Run tests
-uv run pytest tests/
+# Sample grid (inspect diversity)
+uv run python scripts/sample_grid.py --checkpoint outputs/<exp>/checkpoint_050000.pt \
+  --config outputs/<exp>/config.yaml --n_per_class 32 --out outputs/<exp>/grid.png
 ```
 
-## Drift Kernel
+Outputs + SLURM logs land in `outputs/<NNN_name>/`.
 
-We use **bidirectional softmax normalization** (Algorithm 2 from the paper): the kernel matrix is the geometric mean of row-softmax and column-softmax over the concatenated `[gen, data]` targets. This ensures generated samples neither collapse nor explode.
+## Package structure
 
-## Key Design Choices
+```
+dae/
+  train.py            — entrypoint (python -m dae.train)
+  config.py           — nested dataclasses, CLI dot-notation, YAML I/O
+  conditioning.py     — CategoricalConditioner: sample one-hot codes
+  data/               — toy 2D samplers + MNIST/CIFAR DataLoaders
+  models/             — mlp, conv, dit decoders
+  drift/
+    core.py           — compute_V, compute_drift_wta, compute_drift_conditional
+    loss.py           — UnsupervisedDriftingLoss
+  training/           — trainer, EMA, LR scheduler
+configs/              — YAML configs for each architecture/dataset combo
+experiments/          — SLURM job scripts (NNN_name.sh)
+outputs/              — checkpoints, vizs, SLURM logs (gitignored)
+scripts/              — offline analysis tools (sample_grid.py, ...)
+```
 
-- **Step-based training** (not epoch-based) for uniform interface across toy and image.
-- **No drift normalization** for toy experiments — not needed in 2D. For images, `normalize_each_V` and `normalize_features` (in `drift/normalization.py`) should be enabled.
-- **EMA** on model weights for visualization and evaluation.
-- **cohesion_strength** is the only knob that matters for toy disentanglement. `separation_strength` is available but was always 0 in notebook experiments.
+---
 
-## References
+## Experiment log
 
-- [Drifting Models (arxiv:2602.04770)](https://arxiv.org/abs/2602.04770)
-- [Unofficial PyTorch implementation](https://github.com/drifting-paper/drifting-model) (used as reference for architecture)
+### 001 · toy_uncond
+
+**H:** Base drifting (mode=base, T=0.1, raw 2D features) covers all modes of standard 2D toy distributions unconditionally.
+
+**Outcome:** ✅ two_moons, checkerboard, eight_gaussians, two_spirals. ⚠️ four_circles: radial blur (T >> ring width ~0.03). ❌ pinwheel: arm gap ~1.9 >> T=0.1, kernels dead.
+
+**Decision:** Base mode works for blob/curve datasets. Pinwheel needs larger T or is fine to skip.
+
+---
+
+### 002 · toy_cond
+
+**H:** WTA (hard Voronoi, k-means style) and cohesion (same-label particle attraction) both discover natural modes unsupervised with K = number of modes.
+
+**Outcome:**
+
+| dataset | WTA | cohesion |
+|---|---|---|
+| two_moons K=2 | ✅ | ✅ sharper |
+| checkerboard K=4 | ✅ | ✅ blurrier |
+| four_circles K=4 | ⚠️ pie-slice | ✅ ring partition |
+| eight_gaussians K=8 | ✅ | ❌ collapse |
+| pinwheel K=5 | ✅ | ✅ |
+
+WTA better for blobs, cohesion better for manifold geometry. Note: WTA required separating V+ (per-class row-softmax) and V− (global K_B) — joint K_B with N_neg >> N_pos pushes gen outside data support.
+
+**Decision:** WTA is the safer default. Cohesion useful when modes have non-trivial geometry.
+
+---
+
+### 003 · mnist_uncond_conv
+
+**H:** Base drifting with a small conv decoder (~800k params) generates diverse MNIST digits.
+
+**Outcome:** ✅ Diverse digits, noise dim used. ⚠️ Quality mediocre — blurry. Conv arch too weak.
+
+**Decision:** Unconditional drifting on MNIST confirmed. Need better architecture for quality.
+
+---
+
+### 004 · mnist_cond_conv
+
+**H:** WTA and cohesion K=10 discover 10 digit classes unsupervised on MNIST.
+
+**Outcome:** ✅ Both find 10 classes. ❌ Within-class collapse: all samples per class identical, noise dim ignored. Root cause: once all gen_c cluster at one L2 point, K_B V− has zero gradient. Loss: WTA ~2.9e-6, cohesion ~1.75e-6.
+
+**Decision:** Fix needed — explicit within-class K_B self-repulsion to keep noise dim active.
+
+---
+
+### 005 · mnist_uncond_dit
+
+**H:** DIT-Tiny (~26M params) produces sharper MNIST digits than the small conv decoder.
+
+**Outcome:** ✅ Clearly sharper, diverse digits (all 10 classes across 64 samples). Loss ~4.1.
+
+**Decision:** Use DIT as the decoder going forward. Next: DIT + WTA K=10 with within-class repulsion fix.
