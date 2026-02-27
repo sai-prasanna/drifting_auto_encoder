@@ -134,12 +134,20 @@ Compare on `separation_score` (category quality), `intra_l2_mean` (collapse dete
 
 Also launched **008b**: 2D Gaussian latent → MNIST via conv decoder (job 2390531). Should produce a "digit atlas" — a 2D map where each region decodes to a different digit class.
 
-**Ideas for future experiments (→ exp 009):**
+**Ideas for future experiments:**
 
+*Continuous → discrete:*
 1. **Annealing continuous → discrete**: Start with a soft K-simplex (Gumbel-Softmax, τ=1) and anneal τ→0 over training. Early on, smooth gradients everywhere; as τ drops, assignments crystallize into hard categories. The drifting loss pushes soft clusters apart, annealing sharpens them.
 2. **Temperature schedule on V+ kernel**: Anneal drift temperature from large (coarse attraction) to small (fine-grained). Simulated annealing on the assignment problem — no new components, just a schedule.
 3. **VQ on top of continuous latent**: Start with 2D Gaussian (which works), then add a VQ layer that snaps 2D points to K learned codebook vectors, with commitment loss annealed 0→1.
 
-These ideas come from the observation that the continuous latent naturally discovers the right partition — the question is how to discretize it post-hoc or gradually. The smooth → sharp transition avoids the chicken-and-egg problem of categorical assignment (no gradient signal to decide which category owns which mode at init).
+These come from the observation that the continuous latent naturally discovers the right partition — the question is how to discretize it. The smooth → sharp transition avoids the chicken-and-egg problem of categorical assignment (no gradient signal at init).
 
-**H (008b, MNIST decoder scaling):** A 2D Gaussian latent into MNIST is fundamentally limited by the 2D bottleneck (~10-20D intrinsic manifold squeezed to 2D), not by decoder capacity. Bigger decoders (deeper conv, DIT) will make individual digits sharper but won't fix coverage — the atlas will have gaps and mode blending at boundaries regardless. Testing: conv (3 deconv, ~800k), deeper conv (5+ layers), DIT-Tiny (26M).
+*Coarse-to-fine latent structure:*
+4. **Hierarchical noise injection**: Inject different 1D Gaussian latents at different decoder layers. Early layers get a "coarse" latent (e.g., z₀ controlling class/mode), later layers get "fine" latents (e.g., z₁, z₂ controlling style/detail). The network depth naturally separates coarse structure from fine detail.
+5. **Variance-scaled latents**: Give each latent dimension a different prior variance — e.g., z₀ ~ N(0, σ²_large), z₁ ~ N(0, σ²_small). Large-variance dims dominate early and capture coarse factors; small-variance dims capture fine variation. This is like a soft version of PCA ordering, but learned end-to-end through the drifting loss. The drifting field strength scales with the variance, so high-variance dims get assigned to high-variance data factors.
+
+*Disentanglement benchmarks:*
+6. **dSprites / Shapes3D**: Test on standard disentanglement datasets (shape, scale, rotation, position, color). These have known ground-truth factors — can directly measure whether each latent dim captures a single factor. The smoothness argument predicts that a d-dim latent (d = number of factors) should discover an axis-aligned partition, since these factors are roughly independent. This would give quantitative DCI / MIG scores, not just visual inspection.
+
+**H (008b, MNIST decoder scaling):** A 2D Gaussian latent into MNIST is fundamentally limited by the 2D bottleneck (~10-20D intrinsic manifold squeezed to 2D), not by decoder capacity. Bigger decoders (deeper conv, DIT) will make individual digits sharper but won't fix coverage — the atlas will have gaps and mode blending at boundaries regardless. Testing: conv (3 deconv, ~800k), deeper conv (4 stages + res blocks, ~9M), DIT-Tiny (~9M).
