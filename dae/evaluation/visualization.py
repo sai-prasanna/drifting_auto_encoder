@@ -97,23 +97,35 @@ def visualize_images(
     z_cond: torch.Tensor,
     conditioner: CategoricalConditioner,
     step: int,
-    samples_per_class: int = 8,
+    samples_per_class: int = 10,
 ) -> plt.Figure:
-    """Image grid organized by first categorical value."""
+    """Image grid organized by first categorical value.
+
+    For K=1 (unconditional): 10x10 grid of random samples.
+    For K>1: K rows x samples_per_class columns, one row per class.
+    """
     labels = conditioner.get_labels(z_cond)[:, 0]
     n_classes = conditioner.n_classes
 
-    organized = []
-    for k in range(n_classes):
-        mask = labels == k
-        class_imgs = x_gen[mask][:samples_per_class]
-        if len(class_imgs) < samples_per_class:
-            pad = torch.zeros(samples_per_class - len(class_imgs), *x_gen.shape[1:])
-            class_imgs = torch.cat([class_imgs, pad], dim=0)
-        organized.append(class_imgs)
+    if n_classes == 1:
+        # Unconditional: show 10x10 grid
+        nrow = 10
+        n_show = nrow * nrow
+        all_imgs = x_gen[:n_show]
+    else:
+        # Conditional: one row per class
+        nrow = samples_per_class
+        organized = []
+        for k in range(n_classes):
+            mask = labels == k
+            class_imgs = x_gen[mask][:samples_per_class]
+            if len(class_imgs) < samples_per_class:
+                pad = torch.zeros(samples_per_class - len(class_imgs), *x_gen.shape[1:])
+                class_imgs = torch.cat([class_imgs, pad], dim=0)
+            organized.append(class_imgs)
+        all_imgs = torch.cat(organized, dim=0)
 
-    all_imgs = torch.cat(organized, dim=0)
-    grid = make_image_grid(all_imgs, nrow=samples_per_class)
+    grid = make_image_grid(all_imgs, nrow=nrow)
 
     fig, ax = plt.subplots(figsize=(10, 10))
     if grid.ndim == 2:

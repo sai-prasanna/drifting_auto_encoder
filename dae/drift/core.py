@@ -81,7 +81,8 @@ def compute_drift_wta(
     labels: torch.Tensor,
     K: int,
     temp: float,
-) -> torch.Tensor:
+    gen_dists: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
     """WTA drift: hard Voronoi assignment with global self-repulsion.
 
     V+ per category: row-softmax kernel over assigned data only (pulls each
@@ -94,14 +95,16 @@ def compute_drift_wta(
     dominate and push gen outside the data support).
 
     Args:
-        gen:    Generated samples (G, D)
-        pos:    Data samples (P, D)
-        labels: Category index per gen sample (G,)
-        K:      Number of categories
-        temp:   Kernel temperature
+        gen:       Generated samples (G, D)
+        pos:       Data samples (P, D)
+        labels:    Category index per gen sample (G,)
+        K:         Number of categories
+        temp:      Kernel temperature
+        gen_dists: Optional precomputed (G, G) L2 distance matrix for V-
 
     Returns:
-        V: Drift field (G, D)
+        V:           Drift field (G, D)
+        data_labels: Voronoi assignment of data points (P,)
     """
     device = gen.device
     G = gen.shape[0]
@@ -131,14 +134,17 @@ def compute_drift_wta(
         V_pos[gen_mask] = k @ pos_c  # weighted mean of data
 
     # V-: global bidirectional (K_B) repulsion over all gen — same as mode=base
-    dist_neg = torch.cdist(gen, gen) + torch.eye(G, device=device) * 1e6
+    if gen_dists is not None:
+        dist_neg = gen_dists + torch.eye(G, device=device) * 1e6
+    else:
+        dist_neg = torch.cdist(gen, gen) + torch.eye(G, device=device) * 1e6
     logit = -dist_neg / temp
     A_row = torch.softmax(logit, dim=1)
     A_col = torch.softmax(logit, dim=0)
     A = torch.sqrt(A_row * A_col)
     V_neg = A @ gen  # (G, D) weighted position
 
-    return V_pos - V_neg
+    return V_pos - V_neg, data_labels
 
 
 def compute_drift_conditional(

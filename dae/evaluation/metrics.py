@@ -1,8 +1,9 @@
-"""Evaluation metrics: kernel stats, disentanglement proxies."""
+"""Evaluation metrics: kernel stats, disentanglement proxies, FID."""
 
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 
 
 def categorical_usage_entropy(
@@ -95,14 +96,100 @@ def cluster_nmi(pred_labels: torch.Tensor, true_labels: torch.Tensor) -> float:
         return float("nan")
 
 
+def intra_class_l2(
+    x_gen: torch.Tensor, labels: torch.Tensor, K: int, max_per_class: int = 256
+) -> dict[str, float]:
+    """Mean pairwise L2 distance within each class (collapse detector).
+
+    Low values indicate within-class collapse. Subsamples to max_per_class for speed.
+    """
+    feat = x_gen.flatten(start_dim=1)
+    info: dict[str, float] = {}
+    vals = []
+    for c in range(K):
+        mask = labels == c
+        if mask.sum() < 2:
+            info[f"intra_l2_class{c}"] = 0.0
+            continue
+        fc = feat[mask]
+        if fc.shape[0] > max_per_class:
+            perm = torch.randperm(fc.shape[0], device=fc.device)[:max_per_class]
+            fc = fc[perm]
+        dists = torch.cdist(fc, fc)
+        # Mean of upper triangle
+        n = fc.shape[0]
+        mean_dist = dists.sum() / (n * (n - 1)).clamp_min(1)
+        info[f"intra_l2_class{c}"] = mean_dist.item()
+        vals.append(mean_dist.item())
+    info["intra_l2_mean"] = sum(vals) / len(vals) if vals else 0.0
+    return info
+
+
+def data_assignment_entropy(data_labels: torch.Tensor, K: int) -> float:
+    """Entropy of WTA Voronoi assignment over K categories.
+
+    Max entropy = log(K). Low entropy means degenerate assignment.
+    """
+    counts = torch.bincount(data_labels.long(), minlength=K).float()
+    probs = counts / counts.sum()
+    probs = probs.clamp_min(1e-12)
+    return -(probs * probs.log()).sum().item()
+
+
+def compute_fid(
+    real_images: torch.Tensor,
+    gen_images: torch.Tensor,
+    device: torch.device,
+    batch_size: int = 256,
+) -> float:
+    """FID between real and generated images via torchmetrics.
+
+    Handles grayscale->RGB conversion and resizing to 299x299.
+    Returns nan if torchmetrics is not available.
+    """
+    try:
+        from torchmetrics.image.fid import FrechetInceptionDistance
+    except ImportError:
+        return float("nan")
+
+    fid_metric = FrechetInceptionDistance(feature=2048, normalize=True).to(device)
+
+    def _prepare(imgs: torch.Tensor) -> torch.Tensor:
+        """Convert to float32 [0,1] RGB and resize to 299x299."""
+        # Denormalize from [-1,1] to [0,1]
+        imgs = (imgs + 1.0) / 2.0
+        imgs = imgs.clamp(0.0, 1.0)
+        # Grayscale -> RGB
+        if imgs.shape[1] == 1:
+            imgs = imgs.repeat(1, 3, 1, 1)
+        # Resize to 299x299
+        if imgs.shape[-1] != 299 or imgs.shape[-2] != 299:
+            imgs = F.interpolate(
+                imgs, size=(299, 299), mode="bilinear", align_corners=False
+            )
+        return imgs
+
+    # Process in batches to avoid OOM
+    for i in range(0, real_images.shape[0], batch_size):
+        batch = _prepare(real_images[i : i + batch_size]).to(device)
+        fid_metric.update(batch, real=True)
+
+    for i in range(0, gen_images.shape[0], batch_size):
+        batch = _prepare(gen_images[i : i + batch_size]).to(device)
+        fid_metric.update(batch, real=False)
+
+    return fid_metric.compute().item()
+
+
 def compute_metrics(
     x_gen: torch.Tensor,
     x_data: torch.Tensor,
     z_cond: torch.Tensor,
     n_categoricals: int,
     n_classes: int,
+    data_labels: torch.Tensor | None = None,
 ) -> dict:
-    """Compute all evaluation metrics."""
+    """Compute cheap (tier-1) evaluation metrics."""
     info: dict = {}
 
     # Usage entropy
@@ -114,5 +201,16 @@ def compute_metrics(
     vr = code_conditioned_variance_ratio(x_gen, z_cond, n_categoricals, n_classes)
     for i, v in enumerate(vr):
         info[f"var_ratio_cat{i}"] = v
+
+    # Intra-class L2 (collapse detector) — only for K > 1
+    if n_classes > 1:
+        B = z_cond.shape[0]
+        gen_labels = z_cond.view(B, n_categoricals, n_classes).argmax(dim=-1)[:, 0]
+        il2 = intra_class_l2(x_gen, gen_labels, n_classes)
+        info.update(il2)
+
+    # Data assignment entropy (WTA only)
+    if data_labels is not None:
+        info["data_assign_entropy"] = data_assignment_entropy(data_labels, n_classes)
 
     return info

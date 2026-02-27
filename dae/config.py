@@ -44,6 +44,7 @@ class DriftConfig:
     temperatures: list[float] = field(default_factory=lambda: [0.2])
     normalize_each_V: bool = False
     feature_space: str = "l2"  # l2 | raw
+    diversity_strength: float = 0.0  # weight for spread-matching loss (0 = disabled)
 
 
 @dataclass
@@ -67,10 +68,20 @@ class TrainingConfig:
 class LoggingConfig:
     wandb_project: str = ""
     wandb_entity: str = ""
+    wandb_group: str = ""  # experiment name (e.g. 007_fid_baseline)
+    wandb_name: str = ""  # sub-experiment name (e.g. conv_T0.2)
     log_interval: int = 100
     viz_interval: int = 500
     save_interval: int = 2000
     output_dir: str = "outputs"
+
+
+@dataclass
+class MetricsConfig:
+    eval_interval: int = 2000  # tier-2: separation_score, NMI, per-class stats
+    fid_interval: int = 0  # 0=disabled, -1=end-only, N=every N steps
+    fid_n_samples: int = 10000
+    compute_nmi: bool = False  # requires ground-truth labels (MNIST only)
 
 
 @dataclass
@@ -82,6 +93,7 @@ class ExperimentConfig:
     cohesion: CohesionConfig = field(default_factory=CohesionConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
+    metrics: MetricsConfig = field(default_factory=MetricsConfig)
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,32 @@
+data:
+  dataset: mnist
+  batch_size: 2048
+  img_size: 32
+  in_channels: 1
+
+model:
+  arch: conv
+  noise_dim: 32
+  hidden_dim: 256
+
+categorical:
+  n_categoricals: 1
+  n_classes: 10
+
+drift:
+  mode: wta
+  temperatures: [0.02, 0.05, 0.2]
+  normalize_each_V: true
+  feature_space: l2
+
+training:
+  steps: 30000
+  lr: 1.0e-3
+  gen_batch_size: 2048
+  seed: 42
+
+logging:
+  log_interval: 1000
+  viz_interval: 5000
+  save_interval: 10000
+  output_dir: outputs/mnist_wta_conv_multitemp

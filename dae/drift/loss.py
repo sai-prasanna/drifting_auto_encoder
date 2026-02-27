@@ -34,6 +34,7 @@ class UnsupervisedDriftingLoss(nn.Module):
         self.temperatures = drift_cfg.temperatures
         self.normalize_each_V = drift_cfg.normalize_each_V
         self.feature_space = drift_cfg.feature_space
+        self.diversity_strength = drift_cfg.diversity_strength
         self.cohesion_cfg = cohesion_cfg
         self.feature_encoder = feature_encoder
 
@@ -55,6 +56,11 @@ class UnsupervisedDriftingLoss(nn.Module):
     ) -> tuple[torch.Tensor, dict]:
         feat_gen = self.get_features(x_gen)
 
+        # Precompute gen-gen distances WITH gradient for diversity loss reuse
+        need_div = self.diversity_strength > 0.0 and self.mode == "wta"
+        if need_div:
+            gen_dists_grad = torch.cdist(feat_gen, feat_gen)  # (G, G)
+
         with torch.no_grad():
             feat_data = self.get_features(x_data)
             fg = feat_gen.detach()
@@ -72,12 +78,26 @@ class UnsupervisedDriftingLoss(nn.Module):
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
                 K = self.conditioner.n_classes
                 V_total = torch.zeros_like(fg)
+                data_labels = None
                 for temp in self.temperatures:
-                    V_tau = compute_drift_wta(fg, feat_data, labels, K, temp)
+                    V_tau, dl = compute_drift_wta(
+                        fg,
+                        feat_data,
+                        labels,
+                        K,
+                        temp,
+                        gen_dists=gen_dists_grad.detach() if need_div else None,
+                    )
                     if self.normalize_each_V:
                         v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
                         V_tau = V_tau / v_norm
                     V_total = V_total + V_tau
+                    if data_labels is None:
+                        data_labels = dl
+
+                # Compute data spread target (detached)
+                if need_div:
+                    data_spread = self._data_spread(feat_data, data_labels, K)
 
             elif self.mode == "cohesion":
                 coh = self.cohesion_cfg
@@ -106,4 +126,50 @@ class UnsupervisedDriftingLoss(nn.Module):
             "loss": loss.item(),
             "drift_norm_mean": torch.mean(V_total**2).item() ** 0.5,
         }
+
+        # Expose WTA data labels for metrics (underscore = internal, not a wandb scalar)
+        if self.mode == "wta" and data_labels is not None:
+            info["_data_labels"] = data_labels
+
+        # Diversity loss (outside no_grad — needs gradient through feat_gen)
+        if need_div:
+            loss_div = self._diversity_loss(gen_dists_grad, labels, K, data_spread)
+            loss = loss + self.diversity_strength * loss_div
+            info["loss_div"] = loss_div.item()
+
         return loss, info
+
+    def _data_spread(
+        self, feat_data: torch.Tensor, data_labels: torch.Tensor, K: int
+    ) -> torch.Tensor:
+        """Mean intra-class pairwise L2 distance for data (target). Shape: (K,)"""
+        data_dists = torch.cdist(feat_data, feat_data)
+        one_hot = F.one_hot(data_labels, K).float()
+        same = one_hot @ one_hot.T
+        same.fill_diagonal_(0.0)
+        class_sums = torch.einsum(
+            "gh, gk, hk -> k", data_dists * same, one_hot, one_hot
+        )
+        counts = one_hot.sum(0)
+        pair_counts = counts * (counts - 1)
+        return class_sums / pair_counts.clamp_min(1.0)
+
+    def _diversity_loss(
+        self,
+        gen_dists: torch.Tensor,
+        labels: torch.Tensor,
+        K: int,
+        data_spread: torch.Tensor,
+    ) -> torch.Tensor:
+        """Match gen intra-class spread to data spread. Returns scalar loss."""
+        one_hot = F.one_hot(labels, K).float()
+        same = one_hot @ one_hot.T
+        same.fill_diagonal_(0.0)
+        class_sums = torch.einsum("gh, gk, hk -> k", gen_dists * same, one_hot, one_hot)
+        counts = one_hot.sum(0)
+        pair_counts = counts * (counts - 1)
+        gen_spread = class_sums / pair_counts.clamp_min(1.0)
+        active = pair_counts > 1
+        if not active.any():
+            return gen_dists.new_tensor(0.0)
+        return ((gen_spread[active] - data_spread[active]) ** 2).mean()

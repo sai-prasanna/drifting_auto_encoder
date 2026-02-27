@@ -100,3 +100,9 @@ WTA better for blobs, cohesion better for manifold geometry. Note: WTA required 
 **Outcome:** ✅ Clearly sharper, diverse digits (all 10 classes across 64 samples). Loss ~4.1.
 
 **Decision:** Use DIT as the decoder going forward. Next: DIT + WTA K=10 with within-class repulsion fix.
+
+---
+
+### 006 · wta_diversity
+
+**H:** Adding a spread-matching diversity loss `L_div = (1/K) Σ_c (mean_pairwise_dist(gen_c) − mean_pairwise_dist(data_c))²` with `diversity_strength=0.1` prevents within-class collapse (all gen_c identical) observed in 004. On toy checkerboard K=4, gen should spread within each Voronoi cell. On MNIST conv K=10, loss should stay above ~1e-2 (not collapse to ~1e-6) and samples per class should show visible diversity.

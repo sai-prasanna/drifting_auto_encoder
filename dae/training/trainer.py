@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 import torch
@@ -11,6 +12,7 @@ from ..conditioning import CategoricalConditioner
 from ..config import ExperimentConfig, save_config
 from ..data import DataSampler
 from ..drift.loss import UnsupervisedDriftingLoss
+from ..evaluation.evaluator import MetricsEvaluator
 from ..evaluation.visualization import visualize_images, visualize_toy
 from ..utils import count_params
 from .ema import EMA
@@ -51,13 +53,23 @@ class Trainer:
         if self.use_wandb:
             import wandb
 
+            # Derive group from output_dir basename if not set
+            group = cfg.logging.wandb_group or Path(cfg.logging.output_dir).name
+            name = cfg.logging.wandb_name or None
             self.wandb_run = wandb.init(
                 project=cfg.logging.wandb_project,
                 entity=cfg.logging.wandb_entity or None,
-                config=cfg.__dict__,
+                group=group,
+                name=name,
+                config=asdict(cfg),
             )
 
         self.is_toy = cfg.model.arch == "mlp" and cfg.model.out_dim == 2
+
+        # Metrics evaluator
+        self.evaluator = MetricsEvaluator(
+            cfg, loss_fn, conditioner, device, self.is_toy
+        )
 
     def train(self):
         cfg = self.cfg
@@ -104,15 +116,54 @@ class Trainer:
                 else 0.96 * loss_ema + 0.04 * info["loss"]
             )
 
-            # Logging
+            # Pop internal tensors before logging
+            data_labels = info.pop("_data_labels", None)
+
+            # Cheap metrics (tier-1) at log_interval
+            extra_console = ""
             if step % cfg.logging.log_interval == 0:
+                cheap = self.evaluator.compute_cheap_metrics(
+                    x_gen.detach(), x_data, z_cond, data_labels
+                )
+                info.update(cheap)
+                if "intra_l2_mean" in cheap:
+                    extra_console += f" intra_l2={cheap['intra_l2_mean']:.2f}"
+
+            # Eval metrics (tier-2) at eval_interval
+            if self.evaluator.should_eval(step):
+                self.ema.shadow.eval()
+                eval_info = self.evaluator.compute_eval_metrics(
+                    self.ema.shadow, self.data_sampler
+                )
+                info.update(eval_info)
+                if "separation_score" in eval_info:
+                    extra_console += f" sep={eval_info['separation_score']:.1f}"
+                if "nmi" in eval_info:
+                    extra_console += f" nmi={eval_info['nmi']:.3f}"
+
+            # FID (tier-3) at fid_interval
+            if self.evaluator.should_fid(step, cfg.training.steps):
+                self.ema.shadow.eval()
+                fid_info = self.evaluator.compute_fid_metric(
+                    self.ema.shadow, self.data_sampler
+                )
+                info.update(fid_info)
+                if "fid" in fid_info:
+                    extra_console += f" fid={fid_info['fid']:.1f}"
+
+            # Logging
+            is_log_step = step % cfg.logging.log_interval == 0
+            has_extra = bool(extra_console)
+            if is_log_step or has_extra:
+                div_str = f" div={info['loss_div']:.4e}" if "loss_div" in info else ""
                 print(
-                    f"[step {step:>6d}] loss={loss_ema:.4e} drift={info['drift_norm_mean']:.3f} lr={info['lr']:.2e}"
+                    f"[step {step:>6d}] loss={loss_ema:.4e} drift={info['drift_norm_mean']:.3f}{div_str}{extra_console} lr={info['lr']:.2e}"
                 )
                 if self.use_wandb:
                     import wandb
 
-                    wandb.log(info, step=step)
+                    wandb_info = self._prefix_for_wandb(info)
+                    wandb.log(wandb_info, step=step)
 
             # Visualization
             if step % cfg.logging.viz_interval == 0 or step == cfg.training.steps - 1:
@@ -125,6 +176,33 @@ class Trainer:
         # Final save
         self._save_checkpoint(cfg.training.steps)
         print("Training complete.")
+
+    @staticmethod
+    def _prefix_for_wandb(info: dict) -> dict:
+        """Add panel-group prefixes to keys for wandb dashboard organization."""
+        _PREFIXES = {
+            "loss": "train/",
+            "loss_div": "train/",
+            "drift_norm_mean": "train/",
+            "lr": "train/",
+            "grad_norm": "train/",
+            "usage_entropy": "categories/",
+            "var_ratio": "categories/",
+            "intra_l2": "categories/",
+            "data_assign_entropy": "categories/",
+            "separation_score": "eval/",
+            "nmi": "eval/",
+            "fid": "quality/",
+        }
+        out = {}
+        for k, v in info.items():
+            prefix = ""
+            for pattern, pfx in _PREFIXES.items():
+                if k.startswith(pattern) or k == pattern:
+                    prefix = pfx
+                    break
+            out[prefix + k] = v
+        return out
 
     @torch.no_grad()
     def _visualize(self, step: int):

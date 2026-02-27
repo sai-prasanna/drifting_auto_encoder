@@ -1,4 +1,5 @@
-"""Evaluation: metrics and visualization."""
+"""Evaluation: metrics, visualization, and tiered evaluator."""
 
+from .evaluator import MetricsEvaluator
 from .metrics import compute_metrics
 from .visualization import visualize_images, visualize_toy

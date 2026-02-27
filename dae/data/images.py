@@ -53,6 +53,7 @@ class ImageDataSampler:
         )
         self._iter = iter(self.loader)
         self._buffer: torch.Tensor | None = None
+        self._label_buffer: torch.Tensor | None = None
         self._buf_idx = 0
 
     def _refill(self):
@@ -61,7 +62,8 @@ class ImageDataSampler:
         except StopIteration:
             self._iter = iter(self.loader)
             batch = next(self._iter)
-        self._buffer = batch[0]  # images only, discard labels
+        self._buffer = batch[0]
+        self._label_buffer = batch[1]
         self._buf_idx = 0
 
     def sample(self, n: int) -> torch.Tensor:
@@ -77,3 +79,22 @@ class ImageDataSampler:
             self._buf_idx += take
             remaining -= take
         return torch.cat(chunks, dim=0).to(self.device)
+
+    def sample_with_labels(self, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Sample n images with their ground-truth labels."""
+        img_chunks: list[torch.Tensor] = []
+        lbl_chunks: list[torch.Tensor] = []
+        remaining = n
+        while remaining > 0:
+            if self._buffer is None or self._buf_idx >= self._buffer.shape[0]:
+                self._refill()
+            avail = self._buffer.shape[0] - self._buf_idx
+            take = min(avail, remaining)
+            img_chunks.append(self._buffer[self._buf_idx : self._buf_idx + take])
+            lbl_chunks.append(self._label_buffer[self._buf_idx : self._buf_idx + take])
+            self._buf_idx += take
+            remaining -= take
+        return (
+            torch.cat(img_chunks, dim=0).to(self.device),
+            torch.cat(lbl_chunks, dim=0).to(self.device),
+        )
