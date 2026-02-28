@@ -30,6 +30,9 @@ class ModelConfig:
     hidden_dim: int = 256
     out_dim: int = 2  # 2 for toy, C*H*W for images (set automatically)
     noise_dist: str = "normal"  # normal | uniform
+    noise_scale: list[float] = field(
+        default_factory=list
+    )  # per-dim scale (empty = all 1.0)
     use_style_embed: bool = False  # DIT only: per-sample stochastic style conditioning
 
 

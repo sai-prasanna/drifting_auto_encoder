@@ -217,8 +217,13 @@ class Trainer:
     def _sample_noise(self, batch_size: int) -> torch.Tensor:
         shape = (batch_size, self.cfg.model.noise_dim)
         if self.cfg.model.noise_dist == "uniform":
-            return torch.rand(shape, device=self.device) * 6 - 3  # Uniform[-3, 3]
-        return torch.randn(shape, device=self.device)
+            z = torch.rand(shape, device=self.device) * 6 - 3  # Uniform[-3, 3]
+        else:
+            z = torch.randn(shape, device=self.device)
+        if self.cfg.model.noise_scale:
+            scale = torch.tensor(self.cfg.model.noise_scale, device=self.device)
+            z = z * scale
+        return z
 
     @torch.no_grad()
     def _visualize(self, step: int):
@@ -234,6 +239,7 @@ class Trainer:
                 self.device,
                 step,
                 noise_dist=cfg.model.noise_dist,
+                noise_scale=cfg.model.noise_scale or None,
             )
         elif self.is_toy:
             fig = visualize_toy(

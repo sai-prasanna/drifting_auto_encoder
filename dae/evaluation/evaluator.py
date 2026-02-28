@@ -38,8 +38,13 @@ class MetricsEvaluator:
     def _sample_noise(self, n: int) -> torch.Tensor:
         shape = (n, self.cfg.model.noise_dim)
         if self.cfg.model.noise_dist == "uniform":
-            return torch.rand(shape, device=self.device) * 6 - 3
-        return torch.randn(shape, device=self.device)
+            z = torch.rand(shape, device=self.device) * 6 - 3
+        else:
+            z = torch.randn(shape, device=self.device)
+        if self.cfg.model.noise_scale:
+            scale = torch.tensor(self.cfg.model.noise_scale, device=self.device)
+            z = z * scale
+        return z
 
     def should_eval(self, step: int) -> bool:
         return self.mcfg.eval_interval > 0 and step % self.mcfg.eval_interval == 0

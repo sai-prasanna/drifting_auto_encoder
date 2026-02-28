@@ -151,3 +151,14 @@ These come from the observation that the continuous latent naturally discovers t
 6. **dSprites / Shapes3D**: Test on standard disentanglement datasets (shape, scale, rotation, position, color). These have known ground-truth factors — can directly measure whether each latent dim captures a single factor. The smoothness argument predicts that a d-dim latent (d = number of factors) should discover an axis-aligned partition, since these factors are roughly independent. This would give quantitative DCI / MIG scores, not just visual inspection.
 
 **H (008b, MNIST decoder scaling):** A 2D Gaussian latent into MNIST is fundamentally limited by the 2D bottleneck (~10-20D intrinsic manifold squeezed to 2D), not by decoder capacity. Bigger decoders (deeper conv, DIT) will make individual digits sharper but won't fix coverage — the atlas will have gaps and mode blending at boundaries regardless. Testing: conv (3 deconv, ~800k), deeper conv (4 stages + res blocks, ~9M), DIT-Tiny (~9M).
+
+---
+
+### 009 · variance_scaling
+
+**H:** Per-dim prior variance (z_i ~ N(0, σ_i²)) induces coarse-to-fine ordering without any explicit objective. High-σ dims dominate the drifting field and capture coarse factors; low-σ dims capture fine variation. This is a soft PCA ordering learned end-to-end.
+
+Test on 2D latent × 3 toy datasets × 3 scale ratios (σ₀:σ₁ = 1:1, 10:1, 100:1):
+- **four_circles** (4 concentric rings): z₀ (high-σ) should capture ring index (coarse, 4 discrete radii), z₁ (low-σ) should capture angle (fine, continuous). This is the key test — natural coarse/fine separation.
+- **checkerboard** (2×2 grid): factors are roughly equal-scale, so asymmetric variance should *not* help — good negative control.
+- **eight_gaussians** (8 blobs on circle): z₀ (high-σ) should capture angular sector (coarse), z₁ (low-σ) should capture within-blob variation (fine).

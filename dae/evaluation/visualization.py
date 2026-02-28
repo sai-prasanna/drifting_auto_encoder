@@ -60,11 +60,19 @@ def visualize_toy(
 
 
 def _sample_noise_viz(
-    n: int, d: int, noise_dist: str, device: torch.device
+    n: int,
+    d: int,
+    noise_dist: str,
+    device: torch.device,
+    noise_scale: list[float] | None = None,
 ) -> torch.Tensor:
     if noise_dist == "uniform":
-        return torch.rand(n, d, device=device) * 6 - 3
-    return torch.randn(n, d, device=device)
+        z = torch.rand(n, d, device=device) * 6 - 3
+    else:
+        z = torch.randn(n, d, device=device)
+    if noise_scale:
+        z = z * torch.tensor(noise_scale, device=device)
+    return z
 
 
 def visualize_toy_latent(
@@ -77,6 +85,7 @@ def visualize_toy_latent(
     n_vis: int = 2048,
     n_curve: int = 500,
     noise_dist: str = "normal",
+    noise_scale: list[float] | None = None,
 ) -> plt.Figure:
     """Visualize d-dim latent → 2D output.
 
@@ -86,11 +95,12 @@ def visualize_toy_latent(
     model.eval()
     cond_dim = conditioner.cond_dim
     d = noise_dim
+    scales = noise_scale if noise_scale else [1.0] * d
 
     gt = data_sampler.sample(n_vis).cpu().numpy()
 
     # --- Random samples ---
-    z_noise = _sample_noise_viz(n_vis, d, noise_dist, device)
+    z_noise = _sample_noise_viz(n_vis, d, noise_dist, device, noise_scale)
     z_cond = torch.ones(n_vis, cond_dim, device=device)
     with torch.no_grad():
         samples = model(z_noise, z_cond).cpu().numpy()
@@ -103,6 +113,7 @@ def visualize_toy_latent(
     for dim_i in range(d):
         ax = axes[0, dim_i]
         ax.scatter(gt[:, 0], gt[:, 1], s=2, alpha=0.15, c="black")
+        vr = 3 * scales[dim_i]
         sc = ax.scatter(
             samples[:, 0],
             samples[:, 1],
@@ -110,11 +121,12 @@ def visualize_toy_latent(
             alpha=0.5,
             c=z_cpu[:, dim_i],
             cmap="coolwarm",
-            vmin=-3,
-            vmax=3,
+            vmin=-vr,
+            vmax=vr,
         )
-        fig.colorbar(sc, ax=ax, label=f"z{dim_i}", shrink=0.8)
-        title = f"Step {step} — z{dim_i}" if dim_i == 0 else f"z{dim_i}"
+        s_str = f" (σ={scales[dim_i]})" if scales[dim_i] != 1.0 else ""
+        fig.colorbar(sc, ax=ax, label=f"z{dim_i}{s_str}", shrink=0.8)
+        title = f"Step {step} — z{dim_i}{s_str}" if dim_i == 0 else f"z{dim_i}{s_str}"
         ax.set_title(title)
         ax.set_aspect("equal")
         ax.set_xticks([])
@@ -122,12 +134,13 @@ def visualize_toy_latent(
 
     # --- Bottom row: traversal per dim (sweep z_i, others=0) ---
     n_pts = n_curve
-    z_sweep = torch.linspace(-3, 3, n_pts, device=device)
 
     for dim_i in range(d):
         ax = axes[1, dim_i]
         ax.scatter(gt[:, 0], gt[:, 1], s=2, alpha=0.15, c="black")
 
+        sweep_range = 3 * scales[dim_i]
+        z_sweep = torch.linspace(-sweep_range, sweep_range, n_pts, device=device)
         z_in = torch.zeros(n_pts, d, device=device)
         z_in[:, dim_i] = z_sweep
         z_c = torch.ones(n_pts, cond_dim, device=device)
@@ -141,7 +154,7 @@ def visualize_toy_latent(
         lc = LineCollection(
             segments,
             cmap="coolwarm",
-            norm=plt.Normalize(-3, 3),
+            norm=plt.Normalize(-sweep_range, sweep_range),
             alpha=0.8,
         )
         lc.set_array(z_vals[:-1])
@@ -153,11 +166,12 @@ def visualize_toy_latent(
             s=6,
             c=z_vals,
             cmap="coolwarm",
-            vmin=-3,
-            vmax=3,
+            vmin=-sweep_range,
+            vmax=sweep_range,
             zorder=5,
         )
-        ax.set_title(f"Traverse z{dim_i}")
+        s_str = f" (σ={scales[dim_i]})" if scales[dim_i] != 1.0 else ""
+        ax.set_title(f"Traverse z{dim_i}{s_str}")
         ax.set_aspect("equal")
         ax.set_xticks([])
         ax.set_yticks([])
