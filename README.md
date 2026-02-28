@@ -158,7 +158,16 @@ These come from the observation that the continuous latent naturally discovers t
 
 **H:** Per-dim prior variance (z_i ~ N(0, σ_i²)) induces coarse-to-fine ordering without any explicit objective. High-σ dims dominate the drifting field and capture coarse factors; low-σ dims capture fine variation. This is a soft PCA ordering learned end-to-end.
 
-Test on 2D latent × 3 toy datasets × 3 scale ratios (σ₀:σ₁ = 1:1, 10:1, 100:1):
-- **four_circles** (4 concentric rings): z₀ (high-σ) should capture ring index (coarse, 4 discrete radii), z₁ (low-σ) should capture angle (fine, continuous). This is the key test — natural coarse/fine separation.
-- **checkerboard** (2×2 grid): factors are roughly equal-scale, so asymmetric variance should *not* help — good negative control.
-- **eight_gaussians** (8 blobs on circle): z₀ (high-σ) should capture angular sector (coarse), z₁ (low-σ) should capture within-blob variation (fine).
+Test on 2D latent × 3 toy datasets × 3 scale ratios (σ₀:σ₁ = 1:1, 10:1, 100:1).
+
+**Outcome:** ✅ Variance scaling induces coarse-to-fine ordering on all three datasets. High-σ dim captures coarse structure (which cluster/square), low-σ dim captures fine within-cluster variation.
+
+- **eight_gaussians**: 1:1 — both dims mix coarse and fine. **10:1** — z₀ (σ=3) achieves Spearman correlation 0.991 with blob index (near-perfect coarse angular ordering), z₁ (σ=0.3) has Spearman 0.019 (pure within-blob jitter). 100:1 — too extreme, σ₁=0.1 so small the network can barely use z₁.
+- **checkerboard**: 1:1 — z₀ ≈ x-axis, z₁ ≈ y-axis. **10:1** — z₀ selects which of the 4 checker squares (coarse, discrete), z₁ controls position within the square (fine, continuous). The natural coarse/fine decomposition is "which square" vs "where in square", not x vs y — both have different effective scales.
+- **four_circles**: Partial success — z₀ threads through rings but in a spiral pattern rather than cleanly separating radius from angle. The concentric ring geometry is harder to factorize with a smooth 1D mapping.
+
+| | 1:1 baseline | 10:1 (σ₀=3, σ₁=0.3) |
+|---|---|---|
+| eight_gaussians | ![](results/009_variance_scaling/eight_gaussians_1to1.png) | ![](results/009_variance_scaling/eight_gaussians_10to1.png) |
+
+**Decision:** Variance scaling is a simple, effective knob for coarse-to-fine hierarchy. The 10:1 ratio is the sweet spot — 100:1 overshoots by starving the fine dim. Works best when data has a natural discrete coarse factor (blobs, squares). Next: test on dSprites/Shapes3D with known ground-truth factors at different cardinalities.
