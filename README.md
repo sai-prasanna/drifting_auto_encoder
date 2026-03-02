@@ -210,6 +210,27 @@ Tasks 4/5 differ only in temperature (T=0.1 vs T=0.2).
 | 2 | conv-deep | 32D | 9.3M | baseline (≈ 010 task 3) |
 | 3 | conv-deep | 2D | 9.3M | baseline (≈ 010 task 1) |
 
+**Outcome (dSprites):** Generation quality is poor across all variants. Checkerboard artifacts appear from step 5000 (especially in fine-scale dims z4). By 50k steps `drift→0` — the generators converge in L2-normed pixel space but the decoder never produces clean images. The drift dying before the decoder converges is the core failure mode. See 013 for root-cause investigation.
+
+---
+
+### 013 · simple_dec_debug
+
+**H:** dSprites generation fails because T=0.2 is too small for 64×64 L2-normed pixel space (4096 dims, mean inter-image dist ~0.5). Kernels die early → drift→0 → generator stops learning → decoder never converges to clean binary images. MNIST (32×32, 1024 dims) should succeed with the same architecture. Temperature sweep on dSprites will reveal the live-kernel threshold.
+
+**V+/V- norm logging** (just added) will show *when* V+≈V- (convergence) vs both dropping to zero (dead kernels).
+
+**Runs** ([`013_simple_dec_debug.sh`](experiments/013_simple_dec_debug.sh), array 0–5):
+
+| Task | Dataset | Latent | T | Steps | Goal |
+|------|---------|--------|---|-------|------|
+| 0 | MNIST 32×32 | 5D varscale [5,2,1,0.5,0.1] | 0.2 | 50k | Baseline — does MNIST work? |
+| 1 | MNIST 32×32 | 2D uniform | 0.2 | 50k | 2D atlas quality |
+| 2 | dSprites 64×64 | 5D varscale | 0.2 | 50k | Repro 011 with V-norms |
+| 3 | dSprites 64×64 | 5D varscale | 0.5 | 50k | Warmer kernels |
+| 4 | dSprites 64×64 | 5D varscale | 1.0 | 50k | Much warmer kernels |
+| 5 | dSprites 64×64 | 5D varscale | 0.2 | 100k | Longer training |
+
 ---
 
 ### 012 · toy_hierarchy

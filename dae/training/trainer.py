@@ -171,8 +171,13 @@ class Trainer:
             has_extra = bool(extra_console)
             if is_log_step or has_extra:
                 div_str = f" div={info['loss_div']:.4e}" if "loss_div" in info else ""
+                vstr = ""
+                if "vpos_rms" in info:
+                    vstr = f" v+={info['vpos_rms']:.3f} v-={info['vneg_rms']:.3f}"
+                    if "vcoh_rms" in info:
+                        vstr += f" vcoh={info['vcoh_rms']:.3f}"
                 print(
-                    f"[step {step:>6d}] loss={loss_ema:.4e} drift={info['drift_norm_mean']:.3f}{div_str}{extra_console} lr={info['lr']:.2e}"
+                    f"[step {step:>6d}] loss={loss_ema:.4e} drift={info['drift_norm_mean']:.3f}{vstr}{div_str}{extra_console} lr={info['lr']:.2e}"
                 )
                 if self.use_wandb:
                     import wandb
@@ -199,6 +204,10 @@ class Trainer:
             "loss": "train/",
             "loss_div": "train/",
             "drift_norm_mean": "train/",
+            "vpos_rms": "train/",
+            "vneg_rms": "train/",
+            "vcoh_rms": "train/",
+            "vintra_rms": "train/",
             "lr": "train/",
             "grad_norm": "train/",
             "usage_entropy": "categories/",

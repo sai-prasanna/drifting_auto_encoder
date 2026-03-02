@@ -74,15 +74,18 @@ class UnsupervisedDriftingLoss(nn.Module):
         with torch.no_grad():
             feat_data = self.get_features(x_data)
             fg = feat_gen.detach()
+            norms_accum: dict = {}
 
             if self.mode == "base":
                 V_total = torch.zeros_like(fg)
                 for temp in self.temperatures:
-                    V_tau = compute_drift(fg, feat_data, temp)
+                    V_tau, norms_tau = compute_drift(fg, feat_data, temp)
                     if self.normalize_each_V:
                         v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
                         V_tau = V_tau / v_norm
                     V_total = V_total + V_tau
+                    for k, v in norms_tau.items():
+                        norms_accum[k] = norms_accum.get(k, 0.0) + v
 
             elif self.mode == "wta":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
@@ -90,7 +93,7 @@ class UnsupervisedDriftingLoss(nn.Module):
                 V_total = torch.zeros_like(fg)
                 data_labels = None
                 for temp in self.temperatures:
-                    V_tau, dl = compute_drift_wta(
+                    V_tau, dl, norms_tau = compute_drift_wta(
                         fg,
                         feat_data,
                         labels,
@@ -104,6 +107,8 @@ class UnsupervisedDriftingLoss(nn.Module):
                     V_total = V_total + V_tau
                     if data_labels is None:
                         data_labels = dl
+                    for k, v in norms_tau.items():
+                        norms_accum[k] = norms_accum.get(k, 0.0) + v
 
                 # Compute data spread target (detached)
                 if need_div:
@@ -115,7 +120,7 @@ class UnsupervisedDriftingLoss(nn.Module):
                 V_total = torch.zeros_like(fg)
                 data_labels = None
                 for temp in self.temperatures:
-                    V_tau, dl = compute_drift_wta_repel(
+                    V_tau, dl, norms_tau = compute_drift_wta_repel(
                         fg,
                         feat_data,
                         labels,
@@ -130,6 +135,8 @@ class UnsupervisedDriftingLoss(nn.Module):
                     V_total = V_total + V_tau
                     if data_labels is None:
                         data_labels = dl
+                    for k, v in norms_tau.items():
+                        norms_accum[k] = norms_accum.get(k, 0.0) + v
                 if need_div:
                     data_spread = self._data_spread(feat_data, data_labels, K)
 
@@ -139,7 +146,7 @@ class UnsupervisedDriftingLoss(nn.Module):
                 V_total = torch.zeros_like(fg)
                 data_labels = None
                 for temp in self.temperatures:
-                    V_tau, dl = compute_drift_wta_soft(
+                    V_tau, dl, norms_tau = compute_drift_wta_soft(
                         fg,
                         feat_data,
                         labels,
@@ -153,6 +160,8 @@ class UnsupervisedDriftingLoss(nn.Module):
                     V_total = V_total + V_tau
                     if data_labels is None:
                         data_labels = dl
+                    for k, v in norms_tau.items():
+                        norms_accum[k] = norms_accum.get(k, 0.0) + v
                 if need_div:
                     data_spread = self._data_spread(feat_data, data_labels, K)
 
@@ -162,7 +171,7 @@ class UnsupervisedDriftingLoss(nn.Module):
                 V_total = torch.zeros_like(fg)
                 data_labels = None
                 for temp in self.temperatures:
-                    V_tau, dl = compute_drift_wta_local(
+                    V_tau, dl, norms_tau = compute_drift_wta_local(
                         fg,
                         feat_data,
                         labels,
@@ -175,6 +184,8 @@ class UnsupervisedDriftingLoss(nn.Module):
                     V_total = V_total + V_tau
                     if data_labels is None:
                         data_labels = dl
+                    for k, v in norms_tau.items():
+                        norms_accum[k] = norms_accum.get(k, 0.0) + v
                 if need_div:
                     data_spread = self._data_spread(feat_data, data_labels, K)
 
@@ -182,7 +193,7 @@ class UnsupervisedDriftingLoss(nn.Module):
                 coh = self.cohesion_cfg
                 V_total = torch.zeros_like(fg)
                 for temp in self.temperatures:
-                    V_tau = compute_drift_conditional(
+                    V_tau, norms_tau = compute_drift_conditional(
                         fg,
                         feat_data,
                         z_cond,
@@ -194,6 +205,8 @@ class UnsupervisedDriftingLoss(nn.Module):
                         v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
                         V_tau = V_tau / v_norm
                     V_total = V_total + V_tau
+                    for k, v in norms_tau.items():
+                        norms_accum[k] = norms_accum.get(k, 0.0) + v
             else:
                 raise ValueError(f"Unknown drift mode: {self.mode!r}")
 
@@ -204,6 +217,7 @@ class UnsupervisedDriftingLoss(nn.Module):
         info = {
             "loss": loss.item(),
             "drift_norm_mean": torch.mean(V_total**2).item() ** 0.5,
+            **norms_accum,
         }
 
         # Expose WTA data labels for metrics (underscore = internal, not a wandb scalar)

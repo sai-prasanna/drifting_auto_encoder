@@ -16,27 +16,32 @@ from __future__ import annotations
 import torch
 
 
+def _rms(v: torch.Tensor) -> float:
+    """Root-mean-square norm of a tensor (scalar)."""
+    return torch.mean(v**2).item() ** 0.5
+
+
 def compute_V(
     x: torch.Tensor,
     y_pos: torch.Tensor,
     y_neg: torch.Tensor,
     temp: float,
     mask_self: bool = False,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Algorithm 2 from paper: K_B joint-normalized drift field.
 
     V(x_i) = weighted_mean(y_pos) - weighted_mean(y_neg),
     where weights use the geometric mean of row/col softmax over [y_pos, y_neg].
 
     Args:
-        x:        Query points (N, D)
-        y_pos:    Attract x toward these (N_pos, D)
-        y_neg:    Repel x from these (N_neg, D)
-        temp:     Kernel temperature
+        x:         Query points (N, D)
+        y_pos:     Attract x toward these (N_pos, D)
+        y_neg:     Repel x from these (N_neg, D)
+        temp:      Kernel temperature
         mask_self: If True and N == N_neg, mask x_i == y_neg_i diagonal
 
     Returns:
-        V: Drift field (N, D)
+        V, V_pos, V_neg: Drift field and its attraction/repulsion components (N, D) each
     """
     N = x.shape[0]
     N_pos = y_pos.shape[0]
@@ -60,19 +65,26 @@ def compute_V(
     W_pos = A_pos * A_neg.sum(dim=1, keepdim=True)
     W_neg = A_neg * A_pos.sum(dim=1, keepdim=True)
 
-    return W_pos @ y_pos - W_neg @ y_neg
+    V_pos = W_pos @ y_pos
+    V_neg = W_neg @ y_neg
+    return V_pos - V_neg, V_pos, V_neg
 
 
 def compute_drift(
     gen: torch.Tensor,
     pos: torch.Tensor,
     temp: float,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, dict]:
     """Unconditional drift: y_neg = gen (self-repulsion).
 
     Convenience wrapper for compute_V used in mode=base.
+
+    Returns:
+        V:     Drift field (N, D)
+        norms: Dict with vpos_rms, vneg_rms
     """
-    return compute_V(gen, pos, gen, temp, mask_self=True)
+    V, V_pos, V_neg = compute_V(gen, pos, gen, temp, mask_self=True)
+    return V, {"vpos_rms": _rms(V_pos), "vneg_rms": _rms(V_neg)}
 
 
 def _wta_voronoi(
@@ -152,7 +164,7 @@ def compute_drift_wta(
     K: int,
     temp: float,
     gen_dists: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, dict]:
     """WTA drift: hard Voronoi assignment with global self-repulsion.
 
     V+ per category: row-softmax kernel over assigned data only.
@@ -169,11 +181,16 @@ def compute_drift_wta(
     Returns:
         V:           Drift field (G, D)
         data_labels: Voronoi assignment of data points (P,)
+        norms:       Dict with vpos_rms, vneg_rms
     """
     _, data_labels = _wta_voronoi(gen, pos, labels, K)
     V_pos = _wta_vpos(gen, pos, labels, data_labels, K, temp)
     V_neg = _wta_vneg(gen, temp, gen_dists)
-    return V_pos - V_neg, data_labels
+    return (
+        V_pos - V_neg,
+        data_labels,
+        {"vpos_rms": _rms(V_pos), "vneg_rms": _rms(V_neg)},
+    )
 
 
 def compute_drift_wta_repel(
@@ -184,7 +201,7 @@ def compute_drift_wta_repel(
     temp: float,
     alpha: float = 0.5,
     gen_dists: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, dict]:
     """H1: WTA + intra-class bidirectional-softmax repulsion.
 
     Same V+/V- as WTA, plus V_intra: per-class K_B repulsion among
@@ -212,7 +229,12 @@ def compute_drift_wta_repel(
         A_c = torch.sqrt(A_row * A_col)
         V_intra[mask] = A_c @ gen_c  # weighted mean position of same-class gen
 
-    return V_pos - V_neg - alpha * V_intra, data_labels
+    norms = {
+        "vpos_rms": _rms(V_pos),
+        "vneg_rms": _rms(V_neg),
+        "vintra_rms": _rms(alpha * V_intra),
+    }
+    return V_pos - V_neg - alpha * V_intra, data_labels, norms
 
 
 def compute_drift_wta_soft(
@@ -256,7 +278,11 @@ def compute_drift_wta_soft(
         V_pos[gen_mask] = k @ pos_active
 
     V_neg = _wta_vneg(gen, temp)
-    return V_pos - V_neg, data_labels
+    return (
+        V_pos - V_neg,
+        data_labels,
+        {"vpos_rms": _rms(V_pos), "vneg_rms": _rms(V_neg)},
+    )
 
 
 def compute_drift_wta_local(
@@ -265,7 +291,7 @@ def compute_drift_wta_local(
     labels: torch.Tensor,
     K: int,
     temp: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, dict]:
     """H3: Two-level Voronoi — each generator pulls only its local data.
 
     Level 1: data → category centroid (same as WTA).
@@ -301,7 +327,11 @@ def compute_drift_wta_local(
             V_pos[gi] = (k @ local_data).squeeze(0)
 
     V_neg = _wta_vneg(gen, temp)
-    return V_pos - V_neg, data_labels
+    return (
+        V_pos - V_neg,
+        data_labels,
+        {"vpos_rms": _rms(V_pos), "vneg_rms": _rms(V_neg)},
+    )
 
 
 def compute_drift_conditional(
@@ -311,7 +341,7 @@ def compute_drift_conditional(
     temp: float = 0.05,
     cohesion_strength: float = 0.1,
     separation_strength: float = 0.0,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, dict]:
     """Cohesion drift: base compute_V + intra-particle cohesion/separation.
 
     V_total = V_base + cohesion_strength * V_same - separation_strength * V_diff
@@ -325,12 +355,13 @@ def compute_drift_conditional(
         separation_strength:  Repel diff-code particles from centroid
 
     Returns:
-        V: Drift vectors (G, D)
+        V:     Drift vectors (G, D)
+        norms: Dict with vpos_rms, vneg_rms, vcoh_rms
     """
-    V_base = compute_drift(gen, pos, temp)
+    V_base, base_norms = compute_drift(gen, pos, temp)
 
     if cohesion_strength == 0.0 and separation_strength == 0.0:
-        return V_base
+        return V_base, base_norms
 
     G = gen.shape[0]
     labels = cond.argmax(dim=-1)
@@ -356,4 +387,6 @@ def compute_drift_conditional(
     else:
         V_diff = torch.zeros_like(gen)
 
-    return V_base + cohesion_strength * V_same - separation_strength * V_diff
+    coh_term = cohesion_strength * V_same - separation_strength * V_diff
+    norms = {**base_norms, "vcoh_rms": _rms(coh_term)}
+    return V_base + coh_term, norms
