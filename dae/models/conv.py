@@ -4,6 +4,68 @@ import torch
 import torch.nn as nn
 
 
+class SimpleConvDecoder(nn.Module):
+    """Standard beta-TCVAE decoder: z→(1×1)→conv-only→64×64.
+
+    Matches the architecture from Chen et al. "Isolating Sources of
+    Disentanglement in VAEs" (beta-TCVAE). No FC layers — all spatial
+    structure comes from transposed convolutions.
+
+    z (noise_dim + cond_dim) → reshape (C,1,1)
+      → ConvT 512, 1×1 → BN → ReLU          (1×1)
+      → ConvT 64,  4×4, s=1, p=0 → BN → ReLU (4×4)
+      → ConvT 64,  4×4, s=2, p=1 → BN → ReLU (8×8)
+      → ConvT 32,  4×4, s=2, p=1 → BN → ReLU (16×16)
+      → ConvT 32,  4×4, s=2, p=1 → BN → ReLU (32×32)
+      → ConvT out, 4×4, s=2, p=1              (64×64)
+      → Tanh
+    """
+
+    def __init__(
+        self,
+        noise_dim: int = 32,
+        cond_dim: int = 2,
+        hidden_dim: int = 256,  # noqa: ARG002 — kept for API compat
+        out_channels: int = 1,
+        img_size: int = 64,
+    ):
+        super().__init__()
+        self.img_size = img_size
+        _ = hidden_dim  # unused, kept for uniform build_model() interface
+        in_ch = noise_dim + cond_dim
+
+        self.deconv = nn.Sequential(
+            # 1×1 → 1×1 (channel expansion)
+            nn.ConvTranspose2d(in_ch, 512, 1, 1, 0),
+            nn.BatchNorm2d(512),
+            nn.ReLU(inplace=True),
+            # 1×1 → 4×4
+            nn.ConvTranspose2d(512, 64, 4, 1, 0),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            # 4×4 → 8×8
+            nn.ConvTranspose2d(64, 64, 4, 2, 1),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            # 8×8 → 16×16
+            nn.ConvTranspose2d(64, 32, 4, 2, 1),
+            nn.BatchNorm2d(32),
+            nn.ReLU(inplace=True),
+            # 16×16 → 32×32
+            nn.ConvTranspose2d(32, 32, 4, 2, 1),
+            nn.BatchNorm2d(32),
+            nn.ReLU(inplace=True),
+            # 32×32 → 64×64
+            nn.ConvTranspose2d(32, out_channels, 4, 2, 1),
+            nn.Tanh(),
+        )
+
+    def forward(self, z_noise: torch.Tensor, z_cond: torch.Tensor) -> torch.Tensor:
+        z = torch.cat([z_noise, z_cond], dim=-1)
+        h = z.view(z.size(0), -1, 1, 1)
+        return self.deconv(h)
+
+
 class ConvDecoder(nn.Module):
     """concat([noise, cond]) -> FC -> reshape -> transposed convs -> image.
 

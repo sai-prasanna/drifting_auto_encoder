@@ -196,3 +196,97 @@ Tasks 4/5 differ only in temperature (T=0.1 vs T=0.2).
 
 **Ideas:**
 - **Learned per-dim variance**: Instead of fixed σ, learn μ_i and σ_i per latent dim via reparameterization. Regularize with KL(N(μ_i, σ_i²) || N(0,1)) weighted by λ. Like a VAE prior without an encoder — the "reconstruction" signal comes from the drifting field (particle attract/repel) rather than encoder likelihood. The information bottleneck is purely geometric (generator smoothness forces factorization) rather than rate-distortion. The model discovers its own variance hierarchy.
+
+---
+
+### 011 · simple_decoder
+
+**H:** The DeepConvDecoder (9.3M params, ResBlocks, GroupNorm) is overparameterized for dSprites — it can produce plausible ellipses without using all latent dimensions, leading to shape mode collapse. The standard beta-TCVAE decoder (0.66M, no FC, all-conv from 1×1, BatchNorm+ReLU) forces all spatial structure through conv layers, making the latent more informative. Controlled comparison: conv-simple vs conv-deep at 32D and 2D.
+
+| Task | Arch | Latent | Params | Notes |
+|------|------|--------|--------|-------|
+| 0 | conv-simple | 32D | 0.66M | main test |
+| 1 | conv-simple | 2D | 0.66M | factorization test |
+| 2 | conv-deep | 32D | 9.3M | baseline (≈ 010 task 3) |
+| 3 | conv-deep | 2D | 9.3M | baseline (≈ 010 task 1) |
+
+---
+
+### 012 · toy_hierarchy
+
+**H:** Variance scaling forces coarse-to-fine factorization in latent dims. Tested across four toy datasets with increasing structural complexity. Equal-variance baselines should show entangled latents; uniform noise should give cleaner factorization than gaussian.
+
+**Datasets:**
+- `eight_gaussians`: 8 blobs on a ring. 2D latent — angular (coarse) vs intra-blob (fine).
+- `hierarchical_blobs`: 3 macro-clusters × 3 sub-clusters = 9 blobs. 3D latent — macro/meso/fine.
+- `two_eight_gaussians`: 2 offset groups of 8 blobs each (same radius, centers at ±5). 3D latent — group identity / angular / fine.
+- `four_eight_gaussians`: 4 corner groups of 8 blobs each (32 total). 3D latent — quadrant / angular / fine.
+
+**Scripts:**
+- [`012_toy_hierarchy.sh`](experiments/012_toy_hierarchy.sh) — 8g + hier baselines (9 tasks, 10k steps)
+- [`012a_2x8g_sweep.sh`](experiments/012a_2x8g_sweep.sh) — 2x8g σ sweep (6 tasks, 20k steps)
+- [`012b_2x8g_long.sh`](experiments/012b_2x8g_long.sh) — best 2x8g variants (3 tasks, 100k steps)
+- [`012c_4x8g_long.sh`](experiments/012c_4x8g_long.sh) — 4x8g 3D latent (3 tasks, 100k steps)
+
+**Key runs:**
+
+| Dataset | Noise | Scale | Steps | Script | Key result |
+|---------|-------|-------|-------|--------|------------|
+| eight_gaussians | uniform | equal | 10k | 012 #0 | Entangled |
+| eight_gaussians | uniform | [1, 0.1] | 10k | 012 #1 | Clean factorization |
+| eight_gaussians | normal | equal | 10k | 012 #2 | Entangled |
+| eight_gaussians | normal | [1, 0.1] | 10k | 012 #3 | Factorized, less clean |
+| hierarchical_blobs | uniform | equal | 10k | 012 #4 | Entangled |
+| hierarchical_blobs | uniform | [1, 0.3, 0.03] | 10k | 012 #5 | 3-level hierarchy |
+| hierarchical_blobs | normal | [1, 0.3, 0.03] | 10k | 012 #7 | Hierarchy swapped |
+| hierarchical_blobs | normal | [3, 0.3, 0.01] | 10k | 012 #8 | Hierarchy correct (extreme ratio) |
+| two_eight_gaussians | uniform | [1, 0.1, 0.01] | 20k | 012a #1 | z0 clean sweep, z1 too constrained |
+| two_eight_gaussians | uniform | [1, 0.3, 0.03] | 20k | 012a #2 | Balanced |
+| two_eight_gaussians | uniform | [1, 0.5, 0.02] | 20k | 012a #3 | Best: z0=group, z1=within-group loops |
+| two_eight_gaussians | uniform | [1, 1, 0.02] | 20k | 012a #4 | z0/z1 entangled, z2 fine |
+| two_eight_gaussians | normal | [1, 0.2, 0.02] | 20k | 012a #5 | Similar to uniform |
+
+**012b (100k steps):** Best 3 uniform on 2x8g — extreme [1,0.1,0.01], middle [1,0.3,0.03], generous [1,0.5,0.02].
+**012c (100k steps):** 4x8g with 3D latent — same σ as 012b: extreme [1,0.1,0.01], middle [1,0.3,0.03], generous [1,0.5,0.02].
+
+**Outcome — top findings:**
+
+**1. Variance scaling reliably forces coarse-to-fine factorization.** High-σ dims capture large-scale structure, low-σ dims capture fine jitter. Equal variance = entangled every time. Consistent across all datasets. Evidence: 8g equal vs varscale, hier equal vs varscale.
+
+| 8g: uniform equal (entangled) | 8g: uniform varscale (factorized) |
+|---|---|
+| ![](results/012_toy_hierarchy/8g_uniform_equal.png) | ![](results/012_toy_hierarchy/8g_uniform_varscale.png) |
+
+| hier: uniform varscale (3-level) | hier: normal varscale (swapped) |
+|---|---|
+| ![](results/012_toy_hierarchy/hier_uniform_varscale.png) | ![](results/012_toy_hierarchy/hier_normal_varscale.png) |
+
+**2. Uniform noise gives more reliable ordering than Gaussian.** Bounded support [-σ, σ] rigidly constrains each dim's reach. Gaussian tails let medium-σ dims leak into coarse territory, causing hierarchy swaps. Evidence: hier normal σ=[1,0.3,0.03] swaps hierarchy; extreme σ=[3,0.3,0.01] (300:1 ratio) needed to fix it. Uniform works at 33:1 ratio.
+
+| Normal extreme σ=[3, 0.3, 0.01] fixes hierarchy |
+|---|
+| ![](results/012_toy_hierarchy/hier_normal_varscale_extreme.png) |
+
+**3. σ ratio controls factorization quality; sweet spot is ~5-10× between adjacent dims.** On 2x8g, σ=[1,0.1,0.01] (10×) gives clean z0 but z1 too constrained. σ=[1,1,0.02] (equal top dims) entangles z0/z1. σ=[1,0.5,0.02] (2× then 25×) gives best balance: z0 captures group identity, z1 loops within groups. Evidence: 2x8g sweep across 5 σ settings, random-anchor traversals.
+
+| 2x8g: uniform [1, 0.5, 0.02] (color map) | Random-anchor traversals |
+|---|---|
+| ![](results/012_toy_hierarchy/2x8g_offset_uniform_1_0.5_0.02.png) | ![](results/012_toy_hierarchy/traversal_2x8g_offset_uniform_1_0.5_0.02.png) |
+
+| 8g: random-anchor traversals (clean coarse/fine) |
+|---|
+| ![](results/012_toy_hierarchy/traversal_8g_uniform_varscale.png) |
+
+**4. 012b (100k): longer training confirms σ=[1,0.5,0.02] as best on 2x8g.** At 100k steps all three σ settings converge cleanly. Generous [1,0.5,0.02] gives the fullest traversal range: z0 = group identity (left vs right), z1 loops within a group, z2 = fine blob jitter. Extreme [1,0.1,0.01] — z0 clean but z1 traversal is very short (too compressed). Middle [1,0.3,0.03] — z1 has some cross-group leakage.
+
+| 2x8g generous [1, 0.5, 0.02] 100k | 2x8g extreme [1, 0.1, 0.01] 100k | 2x8g middle [1, 0.3, 0.03] 100k |
+|---|---|---|
+| ![](results/012_toy_hierarchy/2x8g_generous_100k.png) | ![](results/012_toy_hierarchy/2x8g_extreme_100k.png) | ![](results/012_toy_hierarchy/2x8g_middle_100k.png) |
+
+**5. 012c (4x8g): 3D continuous latent cannot encode 4-way group identity.** z0 is a scalar — it splits the 4 groups into at most 2 halves (left/right). z1 then captures within-half angular structure. The 4th-group axis is simply missing from a 3D continuous latent; encoding 4 discrete groups requires either a 2D coarse subspace or categorical latents (WTA). Generous [1,0.5,0.02] gives the most interpretable traversals of the three σ settings.
+
+| 4x8g generous [1, 0.5, 0.02] 100k | 4x8g middle [1, 0.3, 0.03] 100k | 4x8g extreme [1, 0.1, 0.01] 100k |
+|---|---|---|
+| ![](results/012_toy_hierarchy/4x8g_generous_100k.png) | ![](results/012_toy_hierarchy/4x8g_middle_100k.png) | ![](results/012_toy_hierarchy/4x8g_extreme_100k.png) |
+
+**Decision:** Uniform noise + variance scaling is the reliable recipe for continuous hierarchical factorization. Adjacent-dim σ ratio of ~2-10× gives good factorization; too extreme constrains medium dims, too mild entangles. Sweet spot: generous ratios (2-5×) between coarse dims, larger ratio (10-25×) between medium and fine. **Key limit:** a single continuous dim can only encode binary splits — 4+ discrete groups require categorical (WTA) latents or multiple coarse dimensions.

@@ -68,9 +68,10 @@ class Trainer:
                 group=group,
                 name=name,
                 config=asdict(cfg),
+                dir=cfg.logging.output_dir,
             )
 
-        self.is_toy = cfg.model.arch == "mlp" and cfg.model.out_dim == 2
+        self.is_toy = cfg.data.dataset not in ("mnist", "cifar10", "dsprites")
         self.is_latent_toy = self.is_toy and conditioner.n_classes == 1
         self.is_latent_image = (
             not self.is_toy and conditioner.n_classes == 1 and cfg.model.noise_dim <= 2
@@ -272,6 +273,25 @@ class Trainer:
                 step,
                 noise_scale=cfg.model.noise_scale or None,
             )
+            # Also save random samples grid
+            z_cond = self.conditioner.sample(cfg.training.gen_batch_size, self.device)
+            z_noise = self._sample_noise(cfg.training.gen_batch_size)
+            x_gen = self.model(z_noise, z_cond)
+            fig_samples = visualize_images(
+                x_gen.cpu(),
+                z_cond.cpu(),
+                self.conditioner,
+                step,
+            )
+            samples_path = self.output_dir / f"samples_step{step:06d}.png"
+            fig_samples.savefig(samples_path, dpi=100, bbox_inches="tight")
+            if self.use_wandb:
+                import wandb
+
+                wandb.log({"random_samples": wandb.Image(str(samples_path))}, step=step)
+            import matplotlib.pyplot as plt
+
+            plt.close(fig_samples)
         else:
             z_cond = self.conditioner.sample(cfg.training.gen_batch_size, self.device)
             z_noise = self._sample_noise(cfg.training.gen_batch_size)
