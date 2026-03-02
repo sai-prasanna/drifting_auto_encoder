@@ -260,6 +260,57 @@ def visualize_images(
     return fig
 
 
+def visualize_image_latent_traversal(
+    model: nn.Module,
+    conditioner: CategoricalConditioner,
+    noise_dim: int,
+    device: torch.device,
+    step: int,
+    n_steps: int = 11,
+    noise_scale: list[float] | None = None,
+) -> plt.Figure:
+    """Traversal grid: d rows x n_steps columns.
+
+    Each row sweeps one z_i from -3*sigma_i to +3*sigma_i while others=0.
+    Shows which visual factor each latent dimension controls.
+    """
+    model.eval()
+    d = noise_dim
+    scales = noise_scale if noise_scale else [1.0] * d
+    cond_dim = conditioner.cond_dim
+
+    all_images = []
+    for dim_i in range(d):
+        sweep_range = 3.0 * scales[dim_i]
+        z_vals = torch.linspace(-sweep_range, sweep_range, n_steps, device=device)
+        z_in = torch.zeros(n_steps, d, device=device)
+        z_in[:, dim_i] = z_vals
+        z_c = torch.ones(n_steps, cond_dim, device=device)
+        with torch.no_grad():
+            imgs = model(z_in, z_c).cpu()
+        all_images.append(imgs)
+
+    all_images = torch.cat(all_images, dim=0)  # (d * n_steps, C, H, W)
+    grid = make_image_grid(all_images, nrow=n_steps, padding=1)
+
+    fig, ax = plt.subplots(figsize=(n_steps * 1.2, d * 1.2))
+    if grid.ndim == 2:
+        ax.imshow(grid, cmap="gray")
+    else:
+        ax.imshow(grid)
+
+    # Label rows
+    img_h = all_images.shape[2] + 1  # height + padding
+    for dim_i in range(d):
+        y = 1 + dim_i * img_h + img_h // 2
+        s_str = f" (s={scales[dim_i]})" if scales[dim_i] != 1.0 else ""
+        ax.text(-2, y, f"z{dim_i}{s_str}", ha="right", va="center", fontsize=8)
+
+    ax.set_title(f"Step {step} — latent traversals")
+    ax.axis("off")
+    return fig
+
+
 def visualize_image_latent_grid(
     model: nn.Module,
     conditioner: CategoricalConditioner,

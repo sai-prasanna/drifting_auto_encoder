@@ -162,8 +162,11 @@ def _set_nested(cfg: ExperimentConfig, key: str, value: str):
     elif isinstance(current, float):
         parsed = float(value)
     elif isinstance(current, list):
-        # Parse comma-separated list of floats
-        parsed = [float(v.strip()) for v in value.split(",")]
+        # Parse comma-separated list of floats (empty string → empty list)
+        if value.strip() == "":
+            parsed = []
+        else:
+            parsed = [float(v.strip()) for v in value.split(",")]
     else:
         parsed = value
     setattr(section, field_name, parsed)

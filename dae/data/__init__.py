@@ -20,7 +20,7 @@ def build_data_sampler(dataset: str, device: torch.device, **kwargs) -> DataSamp
     """Factory: build a data sampler by dataset name."""
     if dataset in TOY_SAMPLERS:
         return ToyDataSampler(dataset, device=device)
-    elif dataset in ("mnist", "cifar10"):
+    elif dataset in ("mnist", "cifar10", "dsprites"):
         return ImageDataSampler(
             dataset=dataset,
             img_size=kwargs.get("img_size", 32),
@@ -30,5 +30,5 @@ def build_data_sampler(dataset: str, device: torch.device, **kwargs) -> DataSamp
     else:
         raise ValueError(
             f"Unknown dataset '{dataset}'. "
-            f"Available: {list(TOY_SAMPLERS.keys()) + ['mnist', 'cifar10']}"
+            f"Available: {list(TOY_SAMPLERS.keys()) + ['mnist', 'cifar10', 'dsprites']}"
         )

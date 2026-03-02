@@ -1,0 +1,36 @@
+data:
+  dataset: dsprites
+  batch_size: 2048
+  img_size: 64
+  in_channels: 1
+
+model:
+  arch: conv-deep
+  noise_dim: 5
+  hidden_dim: 512
+  noise_scale: [10.0, 5.0, 2.0, 1.0, 0.5]
+
+categorical:
+  n_categoricals: 1
+  n_classes: 1
+
+drift:
+  mode: base
+  temperatures: [0.2]
+  feature_space: l2
+
+training:
+  steps: 50000
+  lr: 1.0e-3
+  gen_batch_size: 2048
+  seed: 42
+
+logging:
+  log_interval: 500
+  viz_interval: 5000
+  save_interval: 10000
+  output_dir: outputs/010_dsprites_disentangle
+
+metrics:
+  eval_interval: 5000
+  fid_interval: 0

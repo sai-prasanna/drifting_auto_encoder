@@ -171,3 +171,28 @@ Test on 2D latent × 3 toy datasets × 3 scale ratios (σ₀:σ₁ = 1:1, 10:1, 
 | eight_gaussians | ![](results/009_variance_scaling/eight_gaussians_1to1.png) | ![](results/009_variance_scaling/eight_gaussians_10to1.png) |
 
 **Decision:** Variance scaling is a simple, effective knob for coarse-to-fine hierarchy. The 10:1 ratio is the sweet spot — 100:1 overshoots by starving the fine dim. Works best when data has a natural discrete coarse factor (blobs, squares). Next: test on dSprites/Shapes3D with known ground-truth factors at different cardinalities.
+
+---
+
+### 010 · dsprites_disentangle
+
+**H:** Systematic study of latent disentanglement on dSprites and MNIST. Key questions:
+
+1. **Does dSprites generation work?** Unconditional 32D baseline — can the model produce all 3 shapes at various positions/scales?
+2. **Does 2D latent naturally factorize dSprites?** In 008, 2D latent on toy datasets showed clean factorization (x/y position, radius/angle). Does this extend to dSprites (5 factors squeezed into 2D)?
+3. **Gaussian vs uniform noise**: Does the noise distribution affect factorization? Uniform gives equal density everywhere (every z equally likely), Gaussian concentrates near origin (smooth atlas center, degraded corners).
+4. **Does variance scaling help?** 5D with σ=[10,5,2,1,0.5] at T=0.1 and T=0.2 — does asymmetric prior improve axis-alignment?
+
+| Task | Dataset | Latent | Noise dist | Variance | Steps |
+|------|---------|--------|------------|----------|-------|
+| 0 | MNIST 32×32 | 2D | uniform | σ=[1,1] | 30k |
+| 1 | dSprites 64×64 | 2D | normal | σ=[1,1] | 50k |
+| 2 | dSprites 64×64 | 2D | uniform | σ=[1,1] | 50k |
+| 3 | dSprites 64×64 | 32D | normal | none | 50k |
+| 4 | dSprites 64×64 | 5D | normal | σ=[10,5,2,1,0.5] | 50k |
+| 5 | dSprites 64×64 | 5D | normal | σ=[10,5,2,1,0.5] | 50k |
+
+Tasks 4/5 differ only in temperature (T=0.1 vs T=0.2).
+
+**Ideas:**
+- **Learned per-dim variance**: Instead of fixed σ, learn μ_i and σ_i per latent dim via reparameterization. Regularize with KL(N(μ_i, σ_i²) || N(0,1)) weighted by λ. Like a VAE prior without an encoder — the "reconstruction" signal comes from the drifting field (particle attract/repel) rather than encoder likelihood. The information bottleneck is purely geometric (generator smoothness forces factorization) rather than rate-distortion. The model discovers its own variance hierarchy.

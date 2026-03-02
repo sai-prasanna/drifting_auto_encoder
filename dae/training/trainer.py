@@ -15,6 +15,7 @@ from ..drift.loss import UnsupervisedDriftingLoss
 from ..evaluation.evaluator import MetricsEvaluator
 from ..evaluation.visualization import (
     visualize_image_latent_grid,
+    visualize_image_latent_traversal,
     visualize_images,
     visualize_toy,
     visualize_toy_latent,
@@ -73,6 +74,10 @@ class Trainer:
         self.is_latent_toy = self.is_toy and conditioner.n_classes == 1
         self.is_latent_image = (
             not self.is_toy and conditioner.n_classes == 1 and cfg.model.noise_dim <= 2
+        )
+        # Higher-dim continuous latent on images (e.g., dSprites 5D) — use traversal viz
+        self.is_latent_image_hd = (
+            not self.is_toy and conditioner.n_classes == 1 and cfg.model.noise_dim > 2
         )
 
         # Metrics evaluator
@@ -257,6 +262,15 @@ class Trainer:
                 cfg.model.noise_dim,
                 self.device,
                 step,
+            )
+        elif self.is_latent_image_hd:
+            fig = visualize_image_latent_traversal(
+                self.model,
+                self.conditioner,
+                cfg.model.noise_dim,
+                self.device,
+                step,
+                noise_scale=cfg.model.noise_scale or None,
             )
         else:
             z_cond = self.conditioner.sample(cfg.training.gen_batch_size, self.device)
