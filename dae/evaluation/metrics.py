@@ -181,6 +181,69 @@ def compute_fid(
     return fid_metric.compute().item()
 
 
+def silhouette_score_metric(
+    feats: torch.Tensor, labels: torch.Tensor, max_samples: int = 2048
+) -> float:
+    """Mean silhouette coefficient for clustering quality.
+
+    s(i) = (b(i) - a(i)) / max(a(i), b(i))
+      a(i) = mean intra-cluster distance
+      b(i) = mean distance to nearest other cluster
+
+    Range: [-1, 1], higher = better separated clusters.
+    Subsamples to max_samples for speed on large batches.
+    Returns nan if K < 2.
+    """
+    K = int(labels.max().item()) + 1
+    if K < 2:
+        return float("nan")
+
+    feats = feats.float()
+    labels = labels.long()
+
+    if feats.shape[0] > max_samples:
+        idx = torch.randperm(feats.shape[0], device=feats.device)[:max_samples]
+        feats = feats[idx]
+        labels = labels[idx]
+
+    N = feats.shape[0]
+    dists = torch.cdist(feats, feats)  # (N, N)
+
+    # One-hot: (N, K)
+    label_oh = torch.zeros(N, K, device=feats.device)
+    label_oh.scatter_(1, labels.unsqueeze(1), 1.0)
+
+    # class_counts[i, c] = n_c - 1 if labels[i]==c, else n_c
+    # → correct denominator for a (exclude self) and b (include all)
+    class_counts = label_oh.sum(0, keepdim=True) - label_oh  # (N, K)
+
+    # dist_sum[i, c] = sum of distances from i to all points with label c
+    # (includes dist[i,i]=0 for same class, harmless)
+    dist_sum = dists @ label_oh  # (N, K)
+
+    # a(i): mean intra-cluster distance
+    own_count = class_counts.gather(1, labels.unsqueeze(1)).squeeze(1)  # (N,)
+    own_sum = dist_sum.gather(1, labels.unsqueeze(1)).squeeze(1)  # (N,)
+    a = own_sum / (own_count + 1e-8)  # (N,)
+
+    # b(i): min mean distance to any other cluster
+    inter_mean = dist_sum / (class_counts + 1e-8)  # (N, K)
+    inter_mean[label_oh.bool()] = float("inf")  # mask own cluster
+    # mask empty clusters
+    empty = label_oh.sum(0) == 0  # (K,)
+    inter_mean[:, empty] = float("inf")
+    b, _ = inter_mean.min(dim=1)  # (N,)
+
+    # skip isolated points (own_count == 0)
+    valid = own_count > 0
+    if not valid.any():
+        return float("nan")
+
+    max_ab = torch.max(a[valid], b[valid])
+    s = (b[valid] - a[valid]) / (max_ab + 1e-8)
+    return s.mean().item()
+
+
 def chamfer_distance(
     gen: torch.Tensor, data: torch.Tensor, max_samples: int = 2048
 ) -> dict[str, float]:

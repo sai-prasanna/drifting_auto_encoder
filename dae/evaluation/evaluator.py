@@ -14,6 +14,7 @@ from .metrics import (
     compute_fid,
     compute_metrics,
     separation_score,
+    silhouette_score_metric,
 )
 
 
@@ -88,11 +89,12 @@ class MetricsEvaluator:
         z_noise = self._sample_noise(n)
         x_gen = ema_model(z_noise, z_cond)
 
-        # Separation score (only meaningful for K > 1)
+        # Separation score + silhouette (only meaningful for K > 1)
         if self.conditioner.n_classes > 1:
             feat_gen = self.loss_fn.get_features(x_gen)
             labels = self.conditioner.get_labels(z_cond)[:, 0]
             info["separation_score"] = separation_score(feat_gen, labels)
+            info["silhouette"] = silhouette_score_metric(feat_gen, labels)
 
         # Chamfer distance (toy only — cheap 2D point cloud metric)
         if self.is_toy:

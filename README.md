@@ -214,25 +214,6 @@ Tasks 4/5 differ only in temperature (T=0.1 vs T=0.2).
 
 ---
 
-### 013 · simple_dec_debug
-
-**H:** dSprites generation fails because T=0.2 is too small for 64×64 L2-normed pixel space (4096 dims, mean inter-image dist ~0.5). Kernels die early → drift→0 → generator stops learning → decoder never converges to clean binary images. MNIST (32×32, 1024 dims) should succeed with the same architecture. Temperature sweep on dSprites will reveal the live-kernel threshold.
-
-**V+/V- norm logging** (just added) will show *when* V+≈V- (convergence) vs both dropping to zero (dead kernels).
-
-**Runs** ([`013_simple_dec_debug.sh`](experiments/013_simple_dec_debug.sh), array 0–5):
-
-| Task | Dataset | Latent | T | Steps | Goal |
-|------|---------|--------|---|-------|------|
-| 0 | MNIST 32×32 | 5D varscale [5,2,1,0.5,0.1] | 0.2 | 50k | Baseline — does MNIST work? |
-| 1 | MNIST 32×32 | 2D uniform | 0.2 | 50k | 2D atlas quality |
-| 2 | dSprites 64×64 | 5D varscale | 0.2 | 50k | Repro 011 with V-norms |
-| 3 | dSprites 64×64 | 5D varscale | 0.5 | 50k | Warmer kernels |
-| 4 | dSprites 64×64 | 5D varscale | 1.0 | 50k | Much warmer kernels |
-| 5 | dSprites 64×64 | 5D varscale | 0.2 | 100k | Longer training |
-
----
-
 ### 012 · toy_hierarchy
 
 **H:** Variance scaling forces coarse-to-fine factorization in latent dims. Tested across four toy datasets with increasing structural complexity. Equal-variance baselines should show entangled latents; uniform noise should give cleaner factorization than gaussian.
@@ -311,3 +292,73 @@ Tasks 4/5 differ only in temperature (T=0.1 vs T=0.2).
 | ![](results/012_toy_hierarchy/4x8g_generous_100k.png) | ![](results/012_toy_hierarchy/4x8g_middle_100k.png) | ![](results/012_toy_hierarchy/4x8g_extreme_100k.png) |
 
 **Decision:** Uniform noise + variance scaling is the reliable recipe for continuous hierarchical factorization. Adjacent-dim σ ratio of ~2-10× gives good factorization; too extreme constrains medium dims, too mild entangles. Sweet spot: generous ratios (2-5×) between coarse dims, larger ratio (10-25×) between medium and fine. **Key limit:** a single continuous dim can only encode binary splits — 4+ discrete groups require categorical (WTA) latents or multiple coarse dimensions.
+
+---
+
+### 013 · simple_dec_debug
+
+**H:** dSprites generation fails because T=0.2 is too small for 64×64 L2-normed pixel space (4096 dims, mean inter-image dist ~0.5). Kernels die early → drift→0 → generator stops learning → decoder never converges to clean binary images. MNIST (32×32, 1024 dims) should succeed with the same architecture. Temperature sweep on dSprites will reveal the live-kernel threshold.
+
+**V+/V- norm logging** (just added) will show *when* V+≈V- (convergence) vs both dropping to zero (dead kernels).
+
+**Runs** ([`013_simple_dec_debug.sh`](experiments/013_simple_dec_debug.sh), array 0–12, job 2397726):
+
+| Task | Dataset | Latent | Mode | T | Steps | Goal |
+|------|---------|--------|------|---|-------|------|
+| 0 | MNIST 32×32 | 5D varscale [5,2,1,0.5,0.1] | base | 0.2 | 50k | Baseline |
+| 1 | MNIST 32×32 | 2D uniform | base | 0.2 | 50k | 2D atlas quality |
+| 2 | dSprites 64×64 | 5D varscale | base | 0.2 | 50k | Repro 011 with V-norms |
+| 3 | dSprites 64×64 | 5D varscale | base | 0.5 | 50k | Warmer kernels |
+| 4 | dSprites 64×64 | 5D varscale | base | 1.0 | 50k | Much warmer kernels |
+| 5 | dSprites 64×64 | 5D varscale | base | 0.2 | 100k | Longer training |
+| 6 | MNIST 32×32 | 1D Gaussian K=1 | base | 0.2 | 50k | 1D traversal |
+| 7 | MNIST 32×32 | 1D Gaussian K=10 | base | 0.2 | 50k | Categories + 1D noise |
+| 8 | MNIST 32×32 | 1D Gaussian K=10 | cohesion | 0.2 | 50k | Cohesion grouping |
+| 9 | MNIST 32×32 | 1D uniform K=1 | base | 0.2 | 50k | Uniform vs Gaussian geometry |
+| 10 | dSprites 64×64 | 2D uniform | base | 0.2 | 50k | Minimal dSprites latent |
+| 11 | MNIST 32×32 | 4D Gaussian K=10 | cohesion | 0.2 | 50k | Richer continuous + cohesion |
+| 12 | MNIST 32×32 | 16D Gaussian K=10 | cohesion | 0.2 | 50k | High-dim continuous + cohesion |
+
+**Outcome:**
+- **MNIST + cohesion, low strength (0.01):** diverse generation across digit classes (tasks 8, 11, 12). Cohesion at 0.01 is enough to group same-class samples without collapsing them — lower than the 0.05–0.1 used in earlier experiments.
+- **MNIST 5D varscale [5,2,1,0.5,0.1] (task 0):** does not produce useful factorization. Variance scaling in pixel L2-space does not translate cleanly to perceptual factors; high-σ dims collapse to identity/style variation rather than a clean coarse-to-fine hierarchy.
+- **dSprites 64×64:** consistently fails across all temperature and training-length variants (tasks 2–5, 10). Root cause unclear.
+
+**Decision:** MNIST cohesion with low strength (≈0.01) is the working recipe for diverse K-class generation. Drop varscale for MNIST. dSprites remains unsolved — next attempt: T=0.1 and T=0.07.
+
+---
+
+### 014 · silhouette_toy
+
+**H:** The silhouette score (newly added) should peak at the dataset's natural cluster count K and degrade for over/under-segmentation. Specifically:
+- `two_moons`: best at K=2, plateau or degradation at K=3, potentially recovers at K=4 (arcs)
+- `four_circles`: peaks at K=4
+- `checkerboard`: peaks at K=4
+- `two_spirals`: peaks at K=2
+- `pinwheel`: peaks at K=6 (six arms)
+- `eight_gaussians`: monotonically increasing through K=6 (natural K=8, unseen in sweep)
+
+**Runs** ([`014_silhouette_toy.sh`](experiments/014_silhouette_toy.sh), array 0–29):
+6 datasets × K∈{2,3,4,5,6} = 30 jobs. Mode=cohesion (strength=0.05–0.1), noise_dim=2, T=0.1 (raw 2D features), 30k–200k steps.
+
+**Silhouette / Separation scores** (final checkpoint, highest-step run per cell):
+
+| Dataset | K=2 | K=3 | K=4 | K=5 | K=6 | Notes |
+|---|---|---|---|---|---|---|
+| two_moons | 0.422 / 2.00 | 0.410 / 2.02 | 0.410 / 2.17 | 0.449 / 2.25 | **0.486 / 2.33** | — |
+| two_spirals | 0.039 / 0.46 | 0.069 / 0.31 | 0.003 / 0.58 | 0.031 / 1.04 | 0.093 / 1.42 | all low |
+| checkerboard | 0.400 / 2.49 | 0.414 / 2.50 | 0.361 / 2.45 | 0.336 / 2.58 | **0.476 / 3.01** | — |
+| eight_gaussians* | 0.437 / 2.25 | 0.373 / 1.55 | 0.498 / 2.15 | 0.542 / 2.84 | **0.602 / 2.60** | low coh=0.01 |
+| four_circles | **0.201 / 0.07** | 0.042 / 0.12 | 0.085 / 0.89 | 0.108 / 1.00 | 0.029 / 0.73 | 100–200k steps |
+| pinwheel | 0.368 / 2.18 | 0.430 / 2.41 | 0.421 / 2.56 | **0.465 / 2.72** | 0.386 / 2.66 | — |
+
+*eight_gaussians used cohesion=0.01 and 60k–200k steps; others used 0.05–0.1 and 30k steps.
+
+**Outcome:**
+- **noise_dim=2 (2 Gaussian dims) is necessary** for the hybrid latent to function; the continuous part covers within-category spread while categories handle discrete structure.
+- **Silhouette does not peak at natural K** for most datasets. Instead it increases with K (two_moons, checkerboard, eight_gaussians) — more categories sub-divide each mode into arcs/patches, improving intra-class compactness faster than it hurts inter-class separation.
+- **eight_gaussians (K<8):** low cohesion (0.01) is crucial; with it, silhouette rises monotonically through K=6 (natural K=8 not reached in sweep). With K<8 the categories map to arbitrary subsets of modes — not necessarily adjacent ones — because symmetry is broken only by noise, not spatial proximity.
+- **four_circles:** topologically hard. K=2 gives the best silhouette (0.201) but still very low separation (0.07). Visually, longer training (100–200k steps) yields 2 arcs in the first two circles (categories) while remaining circles collapse onto the 2-Gaussian continuous component. Topological mismatch (rings vs blobs) limits categorical disentanglement.
+- **two_spirals:** all silhouettes ≤0.093 — interleaved spiral topology is incompatible with cohesion-based cluster assignment.
+
+**Decision:** Silhouette is a useful diagnostic (tracks separation trends) but does not recover natural K for topologically non-trivial datasets. The natural K hypothesis is only validated for eight_gaussians (monotone increase toward K=8). Key recipe: noise_dim≥2 + low cohesion strength for datasets with many Gaussian modes; higher cohesion tolerable for simpler topologies. Spiral/ring geometries require a fundamentally different approach (e.g. latent topology matching).

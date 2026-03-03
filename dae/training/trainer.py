@@ -151,6 +151,8 @@ class Trainer:
                 info.update(eval_info)
                 if "separation_score" in eval_info:
                     extra_console += f" sep={eval_info['separation_score']:.1f}"
+                if "silhouette" in eval_info:
+                    extra_console += f" sil={eval_info['silhouette']:.3f}"
                 if "nmi" in eval_info:
                     extra_console += f" nmi={eval_info['nmi']:.3f}"
                 if "chamfer" in eval_info:
@@ -215,6 +217,7 @@ class Trainer:
             "intra_l2": "categories/",
             "data_assign_entropy": "categories/",
             "separation_score": "eval/",
+            "silhouette": "eval/",
             "nmi": "eval/",
             "chamfer": "quality/",
             "fid": "quality/",
