@@ -275,6 +275,8 @@ class Trainer:
                 cfg.model.noise_dim,
                 self.device,
                 step,
+                noise_scale=cfg.model.noise_scale or None,
+                noise_dist=cfg.model.noise_dist,
             )
         elif self.is_latent_image_hd:
             fig = visualize_image_latent_traversal(

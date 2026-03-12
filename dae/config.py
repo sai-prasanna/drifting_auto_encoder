@@ -34,6 +34,10 @@ class ModelConfig:
         default_factory=list
     )  # per-dim scale (empty = all 1.0)
     use_style_embed: bool = False  # DIT only: per-sample stochastic style conditioning
+    final_activation: str = (
+        "tanh"  # tanh | sigmoid (sigmoid for [0,1] data like dSprites)
+    )
+    use_groupnorm: bool = False  # conv-simple: replace BatchNorm with GroupNorm
 
 
 @dataclass
@@ -44,7 +48,9 @@ class CatConfig:
 
 @dataclass
 class DriftConfig:
-    mode: str = "wta"  # base | wta | wta_repel | wta_soft | wta_local | cohesion
+    mode: str = (
+        "wta"  # base | wta | wta_repel | wta_soft | wta_local | wta_factorial | wta_factorial_soft | cohesion | cohesion_factorial
+    )
     temperatures: list[float] = field(default_factory=lambda: [0.2])
     normalize_each_V: bool = False
     feature_space: str = "l2"  # l2 | raw
@@ -166,7 +172,7 @@ def _set_nested(cfg: ExperimentConfig, key: str, value: str):
         if value.strip() == "":
             parsed = []
         else:
-            parsed = [float(v.strip()) for v in value.split(",")]
+            parsed = [float(v.strip()) for v in value.strip("[]").split(",")]
     else:
         parsed = value
     setattr(section, field_name, parsed)

@@ -26,7 +26,9 @@ def main():
 
     # Build components
     data_sampler = build_data_sampler(
-        cfg.data.dataset, device=device, img_size=cfg.data.img_size
+        cfg.data.dataset,
+        device=device,
+        img_size=cfg.data.img_size,
     )
     conditioner = CategoricalConditioner(
         cfg.categorical.n_categoricals, cfg.categorical.n_classes

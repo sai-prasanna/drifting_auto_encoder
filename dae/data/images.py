@@ -47,10 +47,13 @@ def _load_dsprites(data_root: str, img_size: int) -> tuple[TensorDataset, torch.
     images = data["imgs"]  # (737280, 64, 64) uint8 binary {0, 1}
     factor_values = data["latents_values"][:, 1:]  # drop color (always white)
 
-    # Convert to float tensor, add channel dim, normalize to [-1, 1]
+    # Keep in [0, 1] (binary: background=0, sprite=1).
+    # Do NOT remap to [-1, 1]: dSprites is 93% background; [-1,1] collapses all
+    # L2-normed features to one direction (dot≈0.96 with mean, std=0.003) leaving
+    # almost no discriminative signal. With [0,1] background=0 contributes nothing
+    # to the L2 norm, so features encode only sprite position/shape (std≈0.054).
     imgs_t = torch.from_numpy(images).float()  # (N, 64, 64) in [0, 1]
     imgs_t = imgs_t.unsqueeze(1)  # (N, 1, 64, 64)
-    imgs_t = imgs_t * 2.0 - 1.0  # [-1, 1]
 
     # Resize if needed
     if img_size != 64:

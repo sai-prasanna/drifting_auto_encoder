@@ -45,6 +45,8 @@ def build_model(cfg: ExperimentConfig) -> nn.Module:
             cond_dim=cond_dim,
             out_channels=cfg.data.in_channels,
             img_size=cfg.data.img_size,
+            final_activation=cfg.model.final_activation,
+            use_groupnorm=cfg.model.use_groupnorm,
         )
     elif arch == "conv-deep":
         return DeepConvDecoder(
@@ -53,6 +55,7 @@ def build_model(cfg: ExperimentConfig) -> nn.Module:
             hidden_dim=cfg.model.hidden_dim,
             out_channels=cfg.data.in_channels,
             img_size=cfg.data.img_size,
+            final_activation=cfg.model.final_activation,
         )
     elif arch == "dit" or arch == "dit-tiny":
         return DriftDiT_Tiny(

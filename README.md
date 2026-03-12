@@ -362,3 +362,102 @@ Tasks 4/5 differ only in temperature (T=0.1 vs T=0.2).
 - **two_spirals:** all silhouettes ≤0.093 — interleaved spiral topology is incompatible with cohesion-based cluster assignment.
 
 **Decision:** Silhouette is a useful diagnostic (tracks separation trends) but does not recover natural K for topologically non-trivial datasets. The natural K hypothesis is only validated for eight_gaussians (monotone increase toward K=8). Key recipe: noise_dim≥2 + low cohesion strength for datasets with many Gaussian modes; higher cohesion tolerable for simpler topologies. Spiral/ring geometries require a fundamentally different approach (e.g. latent topology matching).
+
+---
+
+### 015 · dsprites_base
+
+**H:** dSprites base-drift failures in 013 were caused by a data normalization bug: `imgs * 2 - 1` maps binary {0,1} pixels to {-1,+1}. With 93% background at -1, all L2-normed features collapse to a single direction (dot=0.957±0.003 with the mean), leaving essentially no discriminative signal. The generator trivially converges to "output all-black" (the data mean) within 200 steps.
+
+**Fix:**
+- `dae/data/images.py`: keep dSprites in [0,1] (background=0, sprite=1). Background pixels contribute nothing to the L2 norm; only sprite pixels matter, giving dot=0.264±0.054 (18× more variation).
+- `dae/models/conv.py`: add `final_activation` param (`tanh`/`sigmoid`). Use `sigmoid` for [0,1] output.
+- Temperature for [0,1] dSprites: data-data dist mean=1.20. T=0.5 → kernel≈0.11 (~9 eff. neighbours). T=0.2 → kernel≈0.01 (too sparse, control).
+
+**Runs** ([`015_dsprites_base.sh`](experiments/015_dsprites_base.sh), array 0–5):
+
+| Task | Latent | T | Steps | Goal |
+|------|--------|---|-------|------|
+| 0 | 2D uniform | 0.5 | 50k | Primary fix validation |
+| 1 | 2D uniform | 1.0 | 50k | Broader kernels |
+| 2 | 2D uniform | 0.2 | 50k | Control — expect failure |
+| 3 | 5D varscale | 0.5 | 100k | Disentanglement |
+| 4 | 5D varscale | 1.0 | 100k | Disentanglement, broad |
+| 5 | 2D uniform | 0.5 | 100k | Longer training |
+
+**Outcome:** ❌ Still fails. The [0,1] fix reduces feature collapse (dot=0.26 vs 0.96) but drift dies within 500 steps across all runs — v+=v-≈0.003 (4× lower than working MNIST: 0.013), loss floors at ~5-8e-8 and stays flat. Identical pattern across T=0.2/0.5/1.0 and 2D/5D latent dims; even 100k steps show no improvement. First submission (arrays 0-3) crashed immediately — noise_scale=[10,5,2,1,0.5] from config conflicted with noise_dim=2 (tensor shape mismatch); fixed in re-runs. See [`results/015_dsprites_base_2d_T0.5.png`](results/015_dsprites_base_2d_T0.5.png).
+
+**Decision:** Data normalization fix necessary but not sufficient. Abandoned — no further dSprites without a different feature space.
+
+---
+
+### 016 · dsprites_32d
+
+**H:** 2D noise (015) may lack capacity to represent dSprites' 5 factors of variation. 32D Gaussian noise gives the generator more freedom. Temperature sweep tests whether very cold T (≈ hard nearest-neighbour) avoids the blob-averaging problem seen at moderate T: with T=0.01 the softmax is essentially 1-NN so each gen particle moves toward its single nearest data image → sharper outputs.
+
+**Runs** ([`016_dsprites_32d.sh`](experiments/016_dsprites_32d.sh), array 0–3, jobs 2403408–10 + pending):
+
+| Task | Latent | T | Steps | Notes |
+|------|--------|---|-------|-------|
+| 0 | 32D Gaussian | 0.01 | 50k | Dead — kernel underflow (exp(-120)=0), v+=v-=0 |
+| 1 | 32D Gaussian | 0.10 | 50k | Plateau loss~7e-7, drift≈0.001 |
+| 2 | 32D Gaussian | 0.20 | 50k | Plateau loss~1.4e-7, drift≈0 |
+| 3 | 32D Gaussian | [0.02,0.05,0.2] | 50k | Alive (drift=0.003) but plateau, v+≈v- |
+
+**Outcome:** All single-temp runs dead or plateaued. Multi-temp alive but stagnant — v+ and v- approximately cancel everywhere. See [`results/016_dsprites_32d_mt.png`](results/016_dsprites_32d_mt.png).
+
+**Decision:** Try conv-deep (residual + GroupNorm, no BatchNorm collapse) → 017.
+
+---
+
+### 017 · dsprites_deepconv
+
+**H:** conv-simple uses BatchNorm which may collapse at init, giving the generator a flat starting landscape. conv-deep uses GroupNorm + residual blocks — more expressive and less prone to output collapse. Same 32D noise + multi-temp [0.02, 0.05, 0.2]. Also run 100k steps to allow more time.
+
+**Runs** ([`017_dsprites_deepconv.sh`](experiments/017_dsprites_deepconv.sh), array 0–1, job 2404428):
+
+| Task | Arch | T | Steps | Goal |
+|------|------|---|-------|------|
+| 0 | conv-deep, 32D | [0.02,0.05,0.2] | 50k | Can it escape plateau? |
+| 1 | conv-deep, 32D | [0.02,0.05,0.2] | 100k | Longer training |
+
+**Outcome:** ❌ No improvement. Kernels alive (v+≈v-≈0.013, same scale as working MNIST runs), but loss jumps to ~1e-5 by step 500 and is completely flat through 50k and 100k steps. No loss decrease at all — unlike MNIST where loss drops ~40× over 20k steps. conv-deep and conv-simple show identical dynamics; architecture is not the bottleneck. Initial runs on 2080 (jobs 2404428-29) failed with a config parse error (`[0.02` not parsed as list in shell array), OOM on 2080 with larger batch. See [`results/017_dsprites_deepconv_mt_100k.png`](results/017_dsprites_deepconv_mt_100k.png).
+
+**Decision:** dSprites in L2 pixel space stagnates for an unknown reason — kernels are not dead but the decoder makes no progress. Left open for now; next approach would require understanding why MNIST escapes this plateau but dSprites does not.
+
+---
+
+### 018 · factorial_wta_toy
+
+**H:** Soft data assignment (softmax over centroid distances rather than hard Voronoi) fixes WTA's dead-kernel collapse while preserving a principled V=0 equilibrium. Testing two configurations with equal total cell count (4): (A) L=1,K=4 — single categorical, comparable to cohesion K=4 from exp 014 but with category-conditional V+ instead of global V+; (B) L=2,K=2 — two independent factors, expected to exploit factorial structure (checkerboard 2×2). If cohesion's advantage is purely from softness, A should match it; if factorial structure matters, B should outperform A on checkerboard.
+
+**Runs** ([`018_factorial_wta_toy.sh`](experiments/018_factorial_wta_toy.sh), array 0–9, job TBD):
+
+| Tasks | Condition | Dataset | Notes |
+|-------|-----------|---------|-------|
+| 0–4   | L=1, K=4  | all 5   | soft conditional V+, single categorical |
+| 5–9   | L=2, K=2  | all 5   | soft factorial V+, two independent factors |
+
+Job 2404531 (2404518 cancelled — coverage failure with row-softmax V+; reimplemented with intra-group K_B drifting: compute_V(gen_c, data_c, gen_c) per category).
+
+**Outcome:** L1K4 outperforms L2K2 on most datasets. Separation scores (L1K4 | L2K2): two_moons 2.5|0.6, checkerboard 3.9|2.0, two_spirals 3.0|2.2, pinwheel 2.8|2.1, four_circles 2.6|1.9. L2K2 consistently worse — the factorial decomposition hurts, not helps, with K_B drifting as the coverage mechanism. two_spirals L1K4 achieves sil=0.70 but chamfer=0.41 (poor spatial coverage). Qualitatively, two_spirals shows K=4 categorical blocks without smooth manifold structure — hard boundaries between categories but no smooth interpolation along the spiral arms. See [`results/018_two_spirals_L1K4.png`](results/018_two_spirals_L1K4.png) and [`results/018_two_spirals_L2K2.png`](results/018_two_spirals_L2K2.png).
+
+**Decision:** intra-group K_B drifting partitions data into compact blobs per category but doesn't learn the topology of continuous manifolds (spirals, rings). Need per-factor cohesion to add compactness along the relevant axis → 019.
+
+---
+
+### 019 · cohesion_factorial_toy
+
+**H:** Per-factor marginal cohesion (`cohesion_factorial`) gives the best of both worlds — coverage from K_B base drift + compactness from per-factor cohesion. For L=2, K=2: cohesion on factor l attracts particles sharing label c_l regardless of other factors, making each categorical identify a compact "slice" of the data manifold while preserving the factorial structure (unlike joint labels which collapse to K^L independent clusters). Compare: (A) L=1,K=4 `cohesion_factorial` should match exp-014 cohesion (sanity check); (B) L=2,K=2 `cohesion_factorial` should produce compact manifolds per factor; (C) L=2,K=2 `wta_factorial_soft` (coverage-only, from exp-018) included as reference.
+
+**Runs** ([`019_cohesion_factorial_toy.sh`](experiments/019_cohesion_factorial_toy.sh), array 0–14, job TBD):
+
+| Tasks | Mode | Config | Dataset | Notes |
+|-------|------|--------|---------|-------|
+| 0–4   | cohesion_factorial | L=1, K=4 | all 5 | sanity check vs exp-014 cohesion |
+| 5–9   | cohesion_factorial | L=2, K=2 | all 5 | per-factor marginal cohesion |
+| 10–14 | wta_factorial_soft | L=2, K=2 | all 5 | coverage-only reference (exp-018 reimpl) |
+
+**Outcome:** TBD
+
+**Decision:** TBD

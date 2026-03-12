@@ -319,17 +319,30 @@ def visualize_image_latent_grid(
     step: int,
     grid_size: int = 20,
     z_range: float = 3.0,
+    noise_scale: list[float] | None = None,
+    noise_dist: str = "normal",
 ) -> plt.Figure:
     """Decode a uniform 2D grid over z₀×z₁ (others=0) into images.
 
     Produces a grid_size × grid_size atlas showing how the 2D latent
     space maps to generated images. Axes are z₀ (horizontal) and z₁ (vertical).
+    Per-axis range: uniform → exact training support ±3·scale[i]; normal → ±3σ.
     """
     model.eval()
     cond_dim = conditioner.cond_dim
 
-    z0 = torch.linspace(-z_range, z_range, grid_size)
-    z1 = torch.linspace(-z_range, z_range, grid_size)
+    def _axis_range(dim_idx: int) -> float:
+        # uniform: exact support [-3·s, 3·s]; normal: ±3σ — same formula
+        scale = (
+            noise_scale[dim_idx]
+            if (noise_scale and dim_idx < len(noise_scale))
+            else 1.0
+        )
+        return z_range * scale
+
+    r0, r1 = _axis_range(0), _axis_range(1)
+    z0 = torch.linspace(-r0, r0, grid_size)
+    z1 = torch.linspace(-r1, r1, grid_size)
     # grid: z1 top-to-bottom (rows), z0 left-to-right (cols)
     grid_z1, grid_z0 = torch.meshgrid(z1.flip(0), z0, indexing="ij")
     z_in = torch.zeros(grid_size * grid_size, noise_dim, device=device)
@@ -348,6 +361,8 @@ def visualize_image_latent_grid(
         ax.imshow(grid, cmap="gray")
     else:
         ax.imshow(grid)
-    ax.set_title(f"Step {step} — 2D latent atlas (z₀ ↔, z₁ ↕)")
+    ax.set_title(
+        f"Step {step} — 2D latent atlas  z₀∈[{-r0:.2g},{r0:.2g}] ↔  z₁∈[{-r1:.2g},{r1:.2g}] ↕"
+    )
     ax.axis("off")
     return fig

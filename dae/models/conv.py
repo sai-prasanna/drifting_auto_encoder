@@ -24,6 +24,8 @@ class SimpleConvDecoder(nn.Module):
         hidden_dim: int = 256,  # noqa: ARG002 — kept for API compat
         out_channels: int = 1,
         img_size: int = 64,
+        final_activation: str = "tanh",
+        use_groupnorm: bool = False,
     ):
         super().__init__()
         assert img_size in (
@@ -33,36 +35,42 @@ class SimpleConvDecoder(nn.Module):
         self.img_size = img_size
         _ = hidden_dim  # unused, kept for uniform build_model() interface
         in_ch = noise_dim + cond_dim
+        act: nn.Module = nn.Sigmoid() if final_activation == "sigmoid" else nn.Tanh()
+
+        def norm(ch: int) -> nn.Module:
+            return (
+                nn.GroupNorm(min(32, ch), ch) if use_groupnorm else nn.BatchNorm2d(ch)
+            )
 
         layers = [
             # 1×1 → 1×1 (channel expansion)
             nn.ConvTranspose2d(in_ch, 512, 1, 1, 0),
-            nn.BatchNorm2d(512),
+            norm(512),
             nn.ReLU(inplace=True),
             # 1×1 → 4×4
             nn.ConvTranspose2d(512, 64, 4, 1, 0),
-            nn.BatchNorm2d(64),
+            norm(64),
             nn.ReLU(inplace=True),
             # 4×4 → 8×8
             nn.ConvTranspose2d(64, 64, 4, 2, 1),
-            nn.BatchNorm2d(64),
+            norm(64),
             nn.ReLU(inplace=True),
             # 8×8 → 16×16
             nn.ConvTranspose2d(64, 32, 4, 2, 1),
-            nn.BatchNorm2d(32),
+            norm(32),
             nn.ReLU(inplace=True),
         ]
         if img_size == 32:
             # 16×16 → 32×32 (final)
-            layers += [nn.ConvTranspose2d(32, out_channels, 4, 2, 1), nn.Tanh()]
+            layers += [nn.ConvTranspose2d(32, out_channels, 4, 2, 1), act]
         else:
             # 16×16 → 32×32 → 64×64
             layers += [
                 nn.ConvTranspose2d(32, 32, 4, 2, 1),
-                nn.BatchNorm2d(32),
+                norm(32),
                 nn.ReLU(inplace=True),
                 nn.ConvTranspose2d(32, out_channels, 4, 2, 1),
-                nn.Tanh(),
+                act,
             ]
         self.deconv = nn.Sequential(*layers)
 
@@ -147,6 +155,7 @@ class DeepConvDecoder(nn.Module):
         hidden_dim: int = 512,
         out_channels: int = 1,
         img_size: int = 32,
+        final_activation: str = "tanh",
     ):
         super().__init__()
         self.img_size = img_size
@@ -175,7 +184,7 @@ class DeepConvDecoder(nn.Module):
 
         layers.append(_ResBlock(ch))
         layers.append(nn.Conv2d(ch, out_channels, 1))
-        layers.append(nn.Tanh())
+        layers.append(nn.Sigmoid() if final_activation == "sigmoid" else nn.Tanh())
         self.deconv = nn.Sequential(*layers)
 
     def forward(self, z_noise: torch.Tensor, z_cond: torch.Tensor) -> torch.Tensor:

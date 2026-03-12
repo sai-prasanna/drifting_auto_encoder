@@ -12,8 +12,11 @@ from ..conditioning import CategoricalConditioner
 from ..config import CohesionConfig, DriftConfig
 from .core import (
     compute_drift,
+    compute_drift_cohesion_factorial,
     compute_drift_conditional,
     compute_drift_wta,
+    compute_drift_wta_factorial,
+    compute_drift_wta_factorial_soft,
     compute_drift_wta_local,
     compute_drift_wta_repel,
     compute_drift_wta_soft,
@@ -23,9 +26,8 @@ from .core import (
 class UnsupervisedDriftingLoss(nn.Module):
     """Drifting loss: MSE(feat_gen, stopgrad(feat_gen + V)).
 
-    Modes:
-      wta      -- hard Voronoi assignment (k-means style)
-      cohesion -- kernel cohesion/separation within same-label particles
+    All drift functions return (T, G, D) — batched over temperatures.
+    normalize_each_V is applied per-temp before summing to (G, D).
     """
 
     def __init__(
@@ -57,6 +59,13 @@ class UnsupervisedDriftingLoss(nn.Module):
             feat = F.normalize(feat, p=2, dim=1)
         return feat
 
+    def _sum_temps(self, V_per_temp: torch.Tensor) -> torch.Tensor:
+        """Optionally normalise each temperature's V, then sum to (G, D)."""
+        if self.normalize_each_V:
+            v_norm = torch.sqrt((V_per_temp**2).mean(dim=(1, 2), keepdim=True) + 1e-8)
+            V_per_temp = V_per_temp / v_norm
+        return V_per_temp.sum(dim=0)
+
     def forward(
         self,
         x_gen: torch.Tensor,
@@ -66,7 +75,14 @@ class UnsupervisedDriftingLoss(nn.Module):
         feat_gen = self.get_features(x_gen)
 
         # Precompute gen-gen distances WITH gradient for diversity loss reuse
-        _WTA_MODES = {"wta", "wta_repel", "wta_soft", "wta_local"}
+        _WTA_MODES = {
+            "wta",
+            "wta_repel",
+            "wta_soft",
+            "wta_local",
+            "wta_factorial",
+            "wta_factorial_soft",
+        }
         need_div = self.diversity_strength > 0.0 and self.mode in _WTA_MODES
         if need_div:
             gen_dists_grad = torch.cdist(feat_gen, feat_gen)  # (G, G)
@@ -74,139 +90,120 @@ class UnsupervisedDriftingLoss(nn.Module):
         with torch.no_grad():
             feat_data = self.get_features(x_data)
             fg = feat_gen.detach()
-            norms_accum: dict = {}
+            temps = torch.tensor(self.temperatures, device=fg.device)
 
             if self.mode == "base":
-                V_total = torch.zeros_like(fg)
-                for temp in self.temperatures:
-                    V_tau, norms_tau = compute_drift(fg, feat_data, temp)
-                    if self.normalize_each_V:
-                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
-                        V_tau = V_tau / v_norm
-                    V_total = V_total + V_tau
-                    for k, v in norms_tau.items():
-                        norms_accum[k] = norms_accum.get(k, 0.0) + v
+                V_per_temp, norms_accum = compute_drift(fg, feat_data, temps)
+                V_total = self._sum_temps(V_per_temp)
 
             elif self.mode == "wta":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
                 K = self.conditioner.n_classes
-                V_total = torch.zeros_like(fg)
-                data_labels = None
-                for temp in self.temperatures:
-                    V_tau, dl, norms_tau = compute_drift_wta(
-                        fg,
-                        feat_data,
-                        labels,
-                        K,
-                        temp,
-                        gen_dists=gen_dists_grad.detach() if need_div else None,
-                    )
-                    if self.normalize_each_V:
-                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
-                        V_tau = V_tau / v_norm
-                    V_total = V_total + V_tau
-                    if data_labels is None:
-                        data_labels = dl
-                    for k, v in norms_tau.items():
-                        norms_accum[k] = norms_accum.get(k, 0.0) + v
-
-                # Compute data spread target (detached)
+                V_per_temp, data_labels, norms_accum = compute_drift_wta(
+                    fg,
+                    feat_data,
+                    labels,
+                    K,
+                    temps,
+                    gen_dists=gen_dists_grad.detach() if need_div else None,
+                )
+                V_total = self._sum_temps(V_per_temp)
                 if need_div:
                     data_spread = self._data_spread(feat_data, data_labels, K)
 
             elif self.mode == "wta_repel":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
                 K = self.conditioner.n_classes
-                V_total = torch.zeros_like(fg)
-                data_labels = None
-                for temp in self.temperatures:
-                    V_tau, dl, norms_tau = compute_drift_wta_repel(
-                        fg,
-                        feat_data,
-                        labels,
-                        K,
-                        temp,
-                        alpha=self.intra_repel_strength,
-                        gen_dists=gen_dists_grad.detach() if need_div else None,
-                    )
-                    if self.normalize_each_V:
-                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
-                        V_tau = V_tau / v_norm
-                    V_total = V_total + V_tau
-                    if data_labels is None:
-                        data_labels = dl
-                    for k, v in norms_tau.items():
-                        norms_accum[k] = norms_accum.get(k, 0.0) + v
+                V_per_temp, data_labels, norms_accum = compute_drift_wta_repel(
+                    fg,
+                    feat_data,
+                    labels,
+                    K,
+                    temps,
+                    alpha=self.intra_repel_strength,
+                    gen_dists=gen_dists_grad.detach() if need_div else None,
+                )
+                V_total = self._sum_temps(V_per_temp)
                 if need_div:
                     data_spread = self._data_spread(feat_data, data_labels, K)
 
             elif self.mode == "wta_soft":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
                 K = self.conditioner.n_classes
-                V_total = torch.zeros_like(fg)
-                data_labels = None
-                for temp in self.temperatures:
-                    V_tau, dl, norms_tau = compute_drift_wta_soft(
-                        fg,
-                        feat_data,
-                        labels,
-                        K,
-                        temp,
-                        assign_temp=self.assign_temp,
-                    )
-                    if self.normalize_each_V:
-                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
-                        V_tau = V_tau / v_norm
-                    V_total = V_total + V_tau
-                    if data_labels is None:
-                        data_labels = dl
-                    for k, v in norms_tau.items():
-                        norms_accum[k] = norms_accum.get(k, 0.0) + v
+                V_per_temp, data_labels, norms_accum = compute_drift_wta_soft(
+                    fg,
+                    feat_data,
+                    labels,
+                    K,
+                    temps,
+                    assign_temp=self.assign_temp,
+                )
+                V_total = self._sum_temps(V_per_temp)
                 if need_div:
                     data_spread = self._data_spread(feat_data, data_labels, K)
+
+            elif self.mode == "wta_factorial":
+                labels = self.conditioner.get_labels(z_cond)  # (G, L) — all factors
+                K = self.conditioner.n_classes
+                V_per_temp, data_labels, norms_accum = compute_drift_wta_factorial(
+                    fg, feat_data, labels, K, temps
+                )
+                V_total = self._sum_temps(V_per_temp)
+                if need_div:
+                    data_spread = self._data_spread(
+                        feat_data, data_labels, K**self.conditioner.n_categoricals
+                    )
+
+            elif self.mode == "wta_factorial_soft":
+                labels = self.conditioner.get_labels(z_cond)  # (G, L) — all factors
+                K = self.conditioner.n_classes
+                V_per_temp, data_labels, norms_accum = compute_drift_wta_factorial_soft(
+                    fg, feat_data, labels, K, temps, assign_temp=self.assign_temp
+                )
+                V_total = self._sum_temps(V_per_temp)
+                if need_div:
+                    data_spread = self._data_spread(
+                        feat_data, data_labels, K**self.conditioner.n_categoricals
+                    )
 
             elif self.mode == "wta_local":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
                 K = self.conditioner.n_classes
-                V_total = torch.zeros_like(fg)
-                data_labels = None
-                for temp in self.temperatures:
-                    V_tau, dl, norms_tau = compute_drift_wta_local(
-                        fg,
-                        feat_data,
-                        labels,
-                        K,
-                        temp,
-                    )
-                    if self.normalize_each_V:
-                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
-                        V_tau = V_tau / v_norm
-                    V_total = V_total + V_tau
-                    if data_labels is None:
-                        data_labels = dl
-                    for k, v in norms_tau.items():
-                        norms_accum[k] = norms_accum.get(k, 0.0) + v
+                V_per_temp, data_labels, norms_accum = compute_drift_wta_local(
+                    fg,
+                    feat_data,
+                    labels,
+                    K,
+                    temps,
+                )
+                V_total = self._sum_temps(V_per_temp)
                 if need_div:
                     data_spread = self._data_spread(feat_data, data_labels, K)
 
             elif self.mode == "cohesion":
                 coh = self.cohesion_cfg
-                V_total = torch.zeros_like(fg)
-                for temp in self.temperatures:
-                    V_tau, norms_tau = compute_drift_conditional(
-                        fg,
-                        feat_data,
-                        z_cond,
-                        temp=temp,
-                        cohesion_strength=coh.cohesion_strength,
-                        separation_strength=coh.separation_strength,
-                    )
-                    if self.normalize_each_V:
-                        v_norm = torch.sqrt(torch.mean(V_tau**2) + 1e-8)
-                        V_tau = V_tau / v_norm
-                    V_total = V_total + V_tau
-                    for k, v in norms_tau.items():
-                        norms_accum[k] = norms_accum.get(k, 0.0) + v
+                V_per_temp, norms_accum = compute_drift_conditional(
+                    fg,
+                    feat_data,
+                    z_cond,
+                    temps=temps,
+                    cohesion_strength=coh.cohesion_strength,
+                    separation_strength=coh.separation_strength,
+                )
+                V_total = self._sum_temps(V_per_temp)
+
+            elif self.mode == "cohesion_factorial":
+                coh = self.cohesion_cfg
+                labels = self.conditioner.get_labels(z_cond)  # (G, L)
+                V_per_temp, norms_accum = compute_drift_cohesion_factorial(
+                    fg,
+                    feat_data,
+                    labels,
+                    temps=temps,
+                    cohesion_strength=coh.cohesion_strength,
+                    separation_strength=coh.separation_strength,
+                )
+                V_total = self._sum_temps(V_per_temp)
             else:
                 raise ValueError(f"Unknown drift mode: {self.mode!r}")
 
