@@ -4,21 +4,193 @@ Unsupervised categorical representation learning using Drifting Models ([arxiv:2
 
 Generator `f: noise + optional category code → data`. Single-step inference (1-NFE). Categories emerge unsupervised via WTA or cohesion drift.
 
-## Usage
+## Setup
 
 ```bash
-# Train
-uv run python -m dae.train --config configs/<name>.yaml [section.field=value ...]
-
-# Submit cluster job
-sbatch experiments/<NNN_name>.sh
-
-# Sample grid (inspect diversity)
-uv run python scripts/sample_grid.py --checkpoint outputs/<exp>/checkpoint_050000.pt \
-  --config outputs/<exp>/config.yaml --n_per_class 32 --out outputs/<exp>/grid.png
+uv sync          # install dependencies into .venv
 ```
 
-Outputs + SLURM logs land in `outputs/<NNN_name>/`.
+## Training
+
+```bash
+# Basic: load a YAML config
+uv run python -m dae.train --config configs/toy_base.yaml
+
+# Override any field with dot notation
+uv run python -m dae.train --config configs/toy_base.yaml \
+    data.dataset=eight_gaussians \
+    drift.temperatures=[0.05,0.1,0.2] \
+    training.steps=20000 \
+    logging.output_dir=outputs/my_run
+```
+
+Any `section.field=value` after the config overrides that field. Lists use bracket or comma syntax: `drift.temperatures=[0.05,0.1]` or `drift.temperatures=0.05,0.1`.
+
+### Available configs
+
+| Config | Dataset | Arch | Mode | Notes |
+|--------|---------|------|------|-------|
+| `toy_base.yaml` | 2D toy | mlp | base | Unconditional, T=0.1 |
+| `toy_wta_singletemp.yaml` | 2D toy | mlp | wta | K-means style, T=0.1 |
+| `toy_wta_multitemp.yaml` | 2D toy | mlp | wta | Multi-temp [0.02, 0.05, 0.2] |
+| `mnist_wta_conv.yaml` | MNIST 32×32 | conv | wta | K=10, T=0.2, L2 features |
+| `mnist_cohesion_conv.yaml` | MNIST 32×32 | conv | cohesion | K=10, T=0.2, L2 features |
+| `mnist_uncond_conv.yaml` | MNIST 32×32 | conv | base | K=1 unconditional |
+| `mnist_uncond_dit.yaml` | MNIST 32×32 | dit-tiny | base | DiT architecture |
+| `dsprites_latent5d.yaml` | dSprites 64×64 | conv-deep | base | 5D latent, sigmoid output |
+
+### Key config fields
+
+| Section | Field | Default | Description |
+|---------|-------|---------|-------------|
+| `data` | `dataset` | `checkerboard` | `two_moons`, `eight_gaussians`, `checkerboard`, `two_spirals`, `four_circles`, `pinwheel`, `mnist`, `dsprites` |
+| `model` | `arch` | `mlp` | `mlp` (toy 2D), `conv` / `conv-deep` (images), `dit-tiny` |
+| `model` | `noise_dim` | `32` | Latent noise dimension |
+| `model` | `noise_dist` | `normal` | `normal` or `uniform` |
+| `model` | `noise_scale` | `[]` | Per-dim scale, e.g. `[5,2,0.5]` (empty = all 1.0) |
+| `model` | `final_activation` | `tanh` | `tanh` for [-1,1] data, `sigmoid` for [0,1] (dSprites) |
+| `categorical` | `n_categoricals` | `1` | Number of independent categorical factors (L) |
+| `categorical` | `n_classes` | `2` | Classes per factor (K); total cells = K^L |
+| `drift` | `mode` | `wta` | `base`, `wta`, `wta_soft`, `wta_factorial`, `wta_factorial_soft`, `cohesion`, `cohesion_factorial` |
+| `drift` | `temperatures` | `[0.2]` | Kernel temps; multiple = sum drift fields |
+| `drift` | `feature_space` | `l2` | `l2` (L2-normalise; required for images) or `raw` (toy 2D) |
+| `training` | `steps` | `5000` | Total training steps |
+| `training` | `lr` | `1e-3` | Learning rate |
+| `training` | `seed` | `42` | Random seed |
+| `logging` | `output_dir` | `outputs` | Checkpoints, vizs, and config saved here |
+| `metrics` | `fid_interval` | `0` | 0=disabled, -1=end-only, N=every N steps |
+
+### Training recipes
+
+**Toy 2D — unconditional** (covers all modes of a distribution):
+
+```bash
+uv run python -m dae.train --config configs/toy_base.yaml \
+    data.dataset=eight_gaussians \
+    training.steps=10000
+```
+
+**Toy 2D — cohesion** (soft attraction within same-label particles + K_B base drift):
+
+```bash
+uv run python -m dae.train --config configs/toy_base.yaml \
+    data.dataset=two_moons \
+    drift.mode=cohesion \
+    categorical.n_classes=4 \
+    cohesion.cohesion_strength=0.1 \
+    training.steps=10000
+```
+
+**Toy 2D — factorial cohesion** (L independent factors with per-factor marginal cohesion):
+
+```bash
+uv run python -m dae.train --config configs/toy_base.yaml \
+    data.dataset=checkerboard \
+    drift.mode=cohesion_factorial \
+    categorical.n_categoricals=2 \
+    categorical.n_classes=2 \
+    cohesion.cohesion_strength=0.1 \
+    drift.feature_space=raw \
+    training.steps=30000
+```
+
+**Toy 2D — variance-scaled latent** (per-dim noise scale creates coarse-to-fine hierarchy):
+
+```bash
+# 10:1 ratio → z₀ captures blob index, z₁ captures within-blob jitter
+uv run python -m dae.train --config configs/toy_latent_varscale.yaml \
+    data.dataset=eight_gaussians \
+    model.noise_dim=2 \
+    model.noise_dist=uniform \
+    model.noise_scale=[1,0.1] \
+    training.steps=10000
+```
+
+**MNIST — unconditional** (single category, conv decoder):
+
+```bash
+uv run python -m dae.train --config configs/mnist_uncond_conv.yaml \
+    training.steps=50000
+```
+
+**MNIST — cohesion K=10** (unsupervised digit clustering via cohesion):
+
+```bash
+uv run python -m dae.train --config configs/mnist_cohesion_conv.yaml \
+    categorical.n_classes=10 \
+    cohesion.cohesion_strength=0.1 \
+    training.steps=30000
+```
+
+**MNIST — multi-temperature** (sum drift fields at multiple kernel widths):
+
+```bash
+uv run python -m dae.train --config configs/mnist_cohesion_conv.yaml \
+    drift.temperatures=[0.05,0.1,0.2] \
+    drift.normalize_each_V=true \
+    training.steps=30000
+```
+
+**MNIST — low-dim latent with variance scaling** (2D latent atlas):
+
+```bash
+uv run python -m dae.train --config configs/mnist_latent_2d.yaml \
+    model.noise_dim=2 \
+    model.noise_dist=uniform \
+    model.noise_scale=[3,0.3] \
+    training.steps=50000
+```
+
+**dSprites — conv-deep** (binary [0,1] images, sigmoid output):
+
+```bash
+uv run python -m dae.train --config configs/dsprites_latent5d.yaml \
+    model.final_activation=sigmoid \
+    drift.temperatures=0.5 \
+    training.steps=100000
+```
+
+**dSprites — variance-scaled 5D** (per-dim scale for disentanglement):
+
+```bash
+uv run python -m dae.train --config configs/dsprites_latent5d.yaml \
+    model.noise_scale=[10,5,2,1,0.5] \
+    model.final_activation=sigmoid \
+    drift.temperatures=0.5 \
+    training.steps=100000
+```
+
+#### Tips
+
+- **Temperature**: T ≈ (mean inter-mode distance) / 10. Toy std-normalised: T=0.1. MNIST L2-normalised: T=0.2. Too low → dead kernels (exp underflow); too high → blurry averaging.
+- **Feature space**: Always use `feature_space=l2` for images (background pixels have near-zero std → dead kernels without L2-norm). Use `raw` for toy 2D.
+- **Multi-temp**: Combine coarse (large T) + fine (small T) drift fields. Use `normalize_each_V=true` to prevent the largest-T field from dominating.
+- **Noise scale**: Per-dim scale `[σ₁, σ₂, ...]` creates a variance hierarchy — high-σ dims vary coarse features (digit identity), low-σ dims vary fine features (style). Useful for disentanglement.
+- **Seed sweep**: Override `training.seed=0`, `training.seed=1`, etc. to assess stability across runs.
+
+### SLURM cluster jobs
+
+```bash
+# Submit an experiment
+sbatch experiments/018_factorial_wta_toy.sh
+
+# Check status
+squeue -u $USER
+```
+
+Experiment scripts live in `experiments/NNN_name.sh`. Each sets `--output` and `logging.output_dir` to `outputs/NNN_name/`. SLURM logs go to `outputs/NNN_name/slurm_<jobid>.out`.
+
+Partitions: `2080-galvani` for toy + conv experiments, `a100-galvani` for DiT.
+
+### Sampling from a checkpoint
+
+```bash
+uv run python scripts/sample_grid.py \
+    --checkpoint outputs/<exp>/checkpoint_050000.pt \
+    --config outputs/<exp>/config.yaml \
+    --n_per_class 32 \
+    --out outputs/<exp>/grid.png
+```
 
 ## Package structure
 
@@ -27,16 +199,17 @@ dae/
   train.py            — entrypoint (python -m dae.train)
   config.py           — nested dataclasses, CLI dot-notation, YAML I/O
   conditioning.py     — CategoricalConditioner: sample one-hot codes
-  data/               — toy 2D samplers + MNIST/CIFAR DataLoaders
-  models/             — mlp, conv, dit decoders
+  data/               — toy 2D samplers + MNIST/dSprites DataLoaders
+  models/             — mlp, conv, conv-deep, dit decoders
   drift/
-    core.py           — compute_V, compute_drift_wta, compute_drift_conditional
-    loss.py           — UnsupervisedDriftingLoss
+    core.py           — compute_V (K_B drift), WTA, cohesion, factorial variants
+    loss.py           — UnsupervisedDriftingLoss (wraps all drift modes)
+  evaluation/         — FID, separation score, latent traversal viz
   training/           — trainer, EMA, LR scheduler
 configs/              — YAML configs for each architecture/dataset combo
 experiments/          — SLURM job scripts (NNN_name.sh)
 outputs/              — checkpoints, vizs, SLURM logs (gitignored)
-scripts/              — offline analysis tools (sample_grid.py, ...)
+scripts/              — offline analysis tools (sample_grid.py)
 ```
 
 ---
@@ -107,6 +280,10 @@ WTA better for blobs, cohesion better for manifold geometry. Note: WTA required 
 
 **H:** Adding a spread-matching diversity loss `L_div = (1/K) Σ_c (mean_pairwise_dist(gen_c) − mean_pairwise_dist(data_c))²` with `diversity_strength=0.1` prevents within-class collapse (all gen_c identical) observed in 004. On toy checkerboard K=4, gen should spread within each Voronoi cell. On MNIST conv K=10, loss should stay above ~1e-2 (not collapse to ~1e-6) and samples per class should show visible diversity.
 
+**Outcome:** ❌ Does not fix collapse. Diversity loss alone is too weak — gen spread matches data spread early (L_div drops 0.76→0.01) but within-class collapse still occurs. MNIST variant was killed by SLURM timeout before running.
+
+**Decision:** Abandoned. Superseded by cohesion mode (013).
+
 ---
 
 ### 007 · wta_collapse
@@ -117,6 +294,10 @@ WTA better for blobs, cohesion better for manifold geometry. Note: WTA required 
 - **H3 `wta_local`**: Two-level Voronoi — within each category, each generator pulls only its locally-assigned data subset. Forces generators to specialize on different data subregions.
 
 Compare on `separation_score` (category quality), `intra_l2_mean` (collapse detector), `chamfer` (generation quality).
+
+**Outcome:** ❌ None of the three approaches solve within-class collapse. All three variants still collapse gen_c to a single point per category on toy datasets. The fundamental issue is that once generators cluster, V⁻ gradient vanishes — additive fixes (intra-repulsion, soft assignment, local Voronoi) don't overcome this attractor.
+
+**Decision:** Abandoned WTA-based collapse fixes. The problem requires a fundamentally different approach → led to continuous latent partitioning (008) and cohesion mode (013).
 
 ---
 
@@ -169,6 +350,8 @@ Test on 2D latent × 3 toy datasets × 3 scale ratios (σ₀:σ₁ = 1:1, 10:1, 
 | | 1:1 baseline | 10:1 (σ₀=3, σ₁=0.3) |
 |---|---|---|
 | eight_gaussians | ![](results/009_variance_scaling/eight_gaussians_1to1.png) | ![](results/009_variance_scaling/eight_gaussians_10to1.png) |
+| checkerboard | | ![](results/009_variance_scaling/checkerboard_10to1.png) |
+| four_circles | | ![](results/009_variance_scaling/four_circles_10to1.png) |
 
 **Decision:** Variance scaling is a simple, effective knob for coarse-to-fine hierarchy. The 10:1 ratio is the sweet spot — 100:1 overshoots by starving the fine dim. Works best when data has a natural discrete coarse factor (blobs, squares). Next: test on dSprites/Shapes3D with known ground-truth factors at different cardinalities.
 
@@ -196,6 +379,14 @@ Tasks 4/5 differ only in temperature (T=0.1 vs T=0.2).
 
 **Ideas:**
 - **Learned per-dim variance**: Instead of fixed σ, learn μ_i and σ_i per latent dim via reparameterization. Regularize with KL(N(μ_i, σ_i²) || N(0,1)) weighted by λ. Like a VAE prior without an encoder — the "reconstruction" signal comes from the drifting field (particle attract/repel) rather than encoder likelihood. The information bottleneck is purely geometric (generator smoothness forces factorization) rather than rate-distortion. The model discovers its own variance hierarchy.
+
+**Outcome:** ❌ dSprites generation does not work via vanilla drifting. Drift goes to ~0, loss ~2-3e-8, but generated shapes are not valid (blurry blobs, no recognizable shapes/positions/scales). MNIST task 0 works (2D atlas with diverse digits). Variance scaling on dSprites creates some hierarchy (high-σ dims vary more) but doesn't cleanly factorize.
+
+| dSprites 32D unconditional | dSprites 2D normal |
+|---|---|
+| ![](results/010_dsprites/dsprites_uncond_32d.png) | ![](results/010_dsprites/dsprites_2d_normal.png) |
+
+**Decision:** dSprites requires a different approach — the pixel-space drifting field cannot learn the discrete shape factor. Focus MNIST experiments on continuous latent + cohesion instead.
 
 ---
 
@@ -361,6 +552,10 @@ Tasks 4/5 differ only in temperature (T=0.1 vs T=0.2).
 - **four_circles:** topologically hard. K=2 gives the best silhouette (0.201) but still very low separation (0.07). Visually, longer training (100–200k steps) yields 2 arcs in the first two circles (categories) while remaining circles collapse onto the 2-Gaussian continuous component. Topological mismatch (rings vs blobs) limits categorical disentanglement.
 - **two_spirals:** all silhouettes ≤0.093 — interleaved spiral topology is incompatible with cohesion-based cluster assignment.
 
+| two_moons K=2 | eight_gaussians K=4 | checkerboard K=4 | two_spirals K=2 |
+|---|---|---|---|
+| ![](results/014_silhouette_toy/two_moons_k2.png) | ![](results/014_silhouette_toy/eight_gaussians_k4.png) | ![](results/014_silhouette_toy/checkerboard_k4.png) | ![](results/014_silhouette_toy/two_spirals_k2.png) |
+
 **Decision:** Silhouette is a useful diagnostic (tracks separation trends) but does not recover natural K for topologically non-trivial datasets. The natural K hypothesis is only validated for eight_gaussians (monotone increase toward K=8). Key recipe: noise_dim≥2 + low cohesion strength for datasets with many Gaussian modes; higher cohesion tolerable for simpler topologies. Spiral/ring geometries require a fundamentally different approach (e.g. latent topology matching).
 
 ---
@@ -458,6 +653,55 @@ Job 2404531 (2404518 cancelled — coverage failure with row-softmax V+; reimple
 | 5–9   | cohesion_factorial | L=2, K=2 | all 5 | per-factor marginal cohesion |
 | 10–14 | wta_factorial_soft | L=2, K=2 | all 5 | coverage-only reference (exp-018 reimpl) |
 
-**Outcome:** TBD
+**Outcome:** Skipped — superseded by 021 (residual_cohesion_toy), which runs `cohesion_factorial` as a baseline alongside `cohesion_residual` on the same toys. The `wta_factorial_soft` arm (tasks 10–14) is no longer relevant since WTA approaches were abandoned (006/007).
 
-**Decision:** TBD
+**Decision:** No need to run. See 021 for factorial vs residual cohesion results.
+
+---
+
+### 020 · mnist_gn_sweep
+
+**H:** GroupNorm (instead of BatchNorm) in conv-simple decoder enables stable training with smaller batch sizes and removes batch-size dependence. Test 4 configurations on MNIST 32×32 with GroupNorm, 50k steps, T=0.2, L2 feature space:
+
+| Task | Latent | Mode | Variance | Notes |
+|------|--------|------|----------|-------|
+| 0 | 2D | base | σ=[1,1] | uniform baseline atlas |
+| 1 | 2D | base | σ=[3,0.3] | varscale atlas |
+| 2 | 3D | base | σ=[3,1,0.1] | 3D varscale traversals |
+| 3 | 2D | cohesion K=10 | σ=[1,1] | cohesion with GroupNorm |
+
+**Outcome:** ✅ GroupNorm works — all 4 runs converge stably (loss ~8-10e-8, v+≈v-≈0.014). Qualitatively:
+- **2D uniform**: Good digit atlas with smooth transitions across the 2D grid. All 10 digit classes visible. See [`results/020_mnist_gn_sweep/mnist_2d_uniform.png`](results/020_mnist_gn_sweep/mnist_2d_uniform.png).
+- **2D varscale**: Similar quality atlas, σ=[3,0.3] creates elongated latent distribution. See [`results/020_mnist_gn_sweep/mnist_2d_varscale.png`](results/020_mnist_gn_sweep/mnist_2d_varscale.png).
+- **3D varscale**: Traversals show z0 (σ=3) controls digit identity, z1 (σ=1) varies style, z2 (σ=0.1) nearly constant. See [`results/020_mnist_gn_sweep/mnist_3d_varscale.png`](results/020_mnist_gn_sweep/mnist_3d_varscale.png).
+- **2D cohesion K=10**: Categories separate (sep=24.9, sil=0.173) but samples per category show limited diversity (10×10 grid). intra_l2≈14. See [`results/020_mnist_gn_sweep/mnist_2d_k10_cohesion.png`](results/020_mnist_gn_sweep/mnist_2d_k10_cohesion.png).
+
+No quantitative comparison metric vs BatchNorm (FID not computed). Visually comparable quality.
+
+**Decision:** GroupNorm is a safe default for conv-simple. Cohesion K=10 separates categories but within-category diversity remains limited (same open problem as 004).
+
+---
+
+### 021 · residual_cohesion_toy
+
+**H:** Residual cohesion (sequential centroid subtraction, Gram-Schmidt-like) forces L=2 categoricals to capture orthogonal variation axes, unlike factorial cohesion where both factors collapse to the same direction. Test on two_moons and two_spirals with L=2, K=2, cohesion_strength ∈ {0.05, 0.1, 0.2}.
+
+**Outcome:**
+
+**two_moons** (L=2, K=2):
+- Both factorial and residual work at s=0.05 and s=0.1: c0 splits top/bottom moon, c1 splits left/right halves. The two moons have natural orthogonal structure (two arms + position along arm), so factorial doesn't need help.
+- s=0.2 factorial: cohesion too strong, colors disappear (base drift overwhelmed).
+- s=0.2 residual: still works — residual normalization makes it more robust to high strength.
+
+**two_spirals** (L=2, K=2):
+- **factorial s=0.05/0.1**: c0 splits spiral arms ✓, but c1 ALSO splits spiral arms — redundant, both factors capture the same direction.
+- **residual s=0.1**: c0 splits spiral arms, c1 splits inner/outer within each arm ✓ — orthogonal! This is the key result.
+- residual s=0.05: c0 works, c1 too weak to organize.
+- residual s=0.2: c0 works, c1 collapsed (one color dominates).
+
+**Decision:** Residual cohesion works — forces orthogonal factorization on spirals where factorial fails. Sweet spot is narrow (s=0.1 only). Next: test on more toys.
+
+**Part 2 — more toys** (s=0.1, residual vs factorial):
+- **checkerboard** L=2, K=2: c0→rows, c1→columns (or vice versa). Perfect 2×2 factorial.
+- **eight_gaussians** L=2, K=3: two ternary factors, 3×3=9 cells to tile 8 modes.
+- **four_circles** L=2, K=2: c0→inner/outer pair, c1→within-pair split.
