@@ -6,18 +6,31 @@ import torch
 import torch.nn.functional as F
 
 
+def _extract_labels(
+    z_cond: torch.Tensor, classes_per_factor: list[int]
+) -> torch.Tensor:
+    """Extract integer labels (B, L) from variable-K concatenated one-hot codes."""
+    labels = []
+    offset = 0
+    for K_l in classes_per_factor:
+        chunk = z_cond[:, offset : offset + K_l]
+        labels.append(chunk.argmax(dim=-1))
+        offset += K_l
+    return torch.stack(labels, dim=-1)  # (B, L)
+
+
 def categorical_usage_entropy(
-    z_cond: torch.Tensor, n_categoricals: int, n_classes: int
+    z_cond: torch.Tensor,
+    classes_per_factor: list[int],
 ) -> list[float]:
     """Per-categorical usage entropy (mode collapse detector).
 
-    Returns one entropy value per categorical. Max entropy = log(n_classes).
+    Returns one entropy value per categorical. Max entropy = log(K_l).
     """
-    B = z_cond.shape[0]
-    labels = z_cond.view(B, n_categoricals, n_classes).argmax(dim=-1)  # (B, N)
+    labels = _extract_labels(z_cond, classes_per_factor)
     entropies = []
-    for i in range(n_categoricals):
-        counts = torch.bincount(labels[:, i], minlength=n_classes).float()
+    for i, K_l in enumerate(classes_per_factor):
+        counts = torch.bincount(labels[:, i], minlength=K_l).float()
         probs = counts / counts.sum()
         probs = probs.clamp_min(1e-12)
         entropies.append(-(probs * probs.log()).sum().item())
@@ -27,22 +40,20 @@ def categorical_usage_entropy(
 def code_conditioned_variance_ratio(
     x_gen: torch.Tensor,
     z_cond: torch.Tensor,
-    n_categoricals: int,
-    n_classes: int,
+    classes_per_factor: list[int],
 ) -> list[float]:
     """Per-categorical variance ratio: var(group means) / total var.
 
     Higher means more disentangled (categorical explains more variance).
     """
-    B = x_gen.shape[0]
     feat = x_gen.flatten(start_dim=1)
-    labels = z_cond.view(B, n_categoricals, n_classes).argmax(dim=-1)  # (B, N)
+    labels = _extract_labels(z_cond, classes_per_factor)
     total_var = feat.var(dim=0).mean().item()
 
     ratios = []
-    for i in range(n_categoricals):
+    for i, K_l in enumerate(classes_per_factor):
         group_means = []
-        for k in range(n_classes):
+        for k in range(K_l):
             mask = labels[:, i] == k
             if mask.sum() > 1:
                 group_means.append(feat[mask].mean(dim=0))
@@ -274,32 +285,32 @@ def compute_metrics(
     x_gen: torch.Tensor,
     x_data: torch.Tensor,
     z_cond: torch.Tensor,
-    n_categoricals: int,
-    n_classes: int,
+    classes_per_factor: list[int],
     data_labels: torch.Tensor | None = None,
 ) -> dict:
     """Compute cheap (tier-1) evaluation metrics."""
     info: dict = {}
 
     # Usage entropy
-    ent = categorical_usage_entropy(z_cond, n_categoricals, n_classes)
+    ent = categorical_usage_entropy(z_cond, classes_per_factor)
     for i, e in enumerate(ent):
         info[f"usage_entropy_cat{i}"] = e
 
     # Variance ratio
-    vr = code_conditioned_variance_ratio(x_gen, z_cond, n_categoricals, n_classes)
+    vr = code_conditioned_variance_ratio(x_gen, z_cond, classes_per_factor)
     for i, v in enumerate(vr):
         info[f"var_ratio_cat{i}"] = v
 
     # Intra-class L2 (collapse detector) — only for K > 1
-    if n_classes > 1:
-        B = z_cond.shape[0]
-        gen_labels = z_cond.view(B, n_categoricals, n_classes).argmax(dim=-1)[:, 0]
-        il2 = intra_class_l2(x_gen, gen_labels, n_classes)
+    K0 = classes_per_factor[0]
+    if K0 > 1:
+        labels = _extract_labels(z_cond, classes_per_factor)
+        gen_labels = labels[:, 0]
+        il2 = intra_class_l2(x_gen, gen_labels, K0)
         info.update(il2)
 
     # Data assignment entropy (WTA only)
     if data_labels is not None:
-        info["data_assign_entropy"] = data_assignment_entropy(data_labels, n_classes)
+        info["data_assign_entropy"] = data_assignment_entropy(data_labels, K0)
 
     return info

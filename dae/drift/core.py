@@ -11,6 +11,7 @@ passes run in parallel via broadcasting.
   mode=wta               : compute_drift_wta -- hard Voronoi, global K_B
   mode=cohesion          : compute_drift_conditional -- K_B + same-class cohesion (L=1)
   mode=cohesion_factorial: compute_drift_cohesion_factorial -- K_B + per-factor marginal cohesion
+  mode=cohesion_residual : compute_drift_cohesion_residual  -- K_B + sequential residual cohesion
 """
 
 from __future__ import annotations
@@ -655,5 +656,104 @@ def compute_drift_conditional(
         V_diff = torch.zeros(T, G, gen.shape[1], device=gen.device)
 
     coh_term = cohesion_strength * V_same - separation_strength * V_diff
+    norms = {**base_norms, "vcoh_rms": _sum_rms(coh_term)}
+    return V_base + coh_term, norms
+
+
+def compute_drift_cohesion_residual(
+    gen: torch.Tensor,
+    pos: torch.Tensor,
+    labels: torch.Tensor,
+    temps: torch.Tensor,
+    cohesion_strength: float = 0.1,
+    separation_strength: float = 0.0,
+) -> tuple[torch.Tensor, dict]:
+    """Sequential residual cohesion for L independent categorical factors.
+
+    Like cohesion_factorial but each factor operates in the RESIDUAL space
+    after removing the effect of all previous factors.  This forces factors
+    to organise orthogonal directions of variation (Gram-Schmidt-like).
+
+    Algorithm:
+        gen_resid_0 = gen                           (factor 0 sees raw features)
+        For l = 0 .. L-1:
+            Compute per-c_l centroids in gen_resid_l
+            Kernel weights: exp(-||resid_i - resid_j|| / T) * same_mask_l
+            V_same_l = kernel-weighted centroid pull in RESIDUAL space
+            gen_resid_{l+1} = gen_resid_l - centroid[c_l]   (remove factor l effect)
+
+    The residual only affects the kernel (which particles attract) and the
+    displacement direction.  V_same_l lives in original D-space since
+    gen_resid is a linear shift of gen.
+
+    V = V_base + (cohesion_strength/L) * sum_l V_same_l
+
+    Args:
+        gen:                  Generated samples (G, D)
+        pos:                  Data samples (P, D)
+        labels:               Integer factor assignments (G, L)
+        temps:                Kernel temperatures (T,)
+        cohesion_strength:    Attract same-label-l particles (per factor)
+        separation_strength:  Repel diff-label-l particles (per factor)
+
+    Returns:
+        V:     Drift vectors (T, G, D)
+        norms: Dict with vpos_rms, vneg_rms, vcoh_rms
+    """
+    T = temps.shape[0]
+    G, D = gen.shape
+    L = labels.shape[1]
+    device = gen.device
+
+    V_base, base_norms = compute_drift(gen, pos, temps)
+
+    if cohesion_strength == 0.0 and separation_strength == 0.0:
+        return V_base, base_norms
+
+    V_same_acc = torch.zeros(T, G, D, device=device)
+    V_diff_acc = torch.zeros(T, G, D, device=device)
+
+    # Sequential residual: each factor removes previous factors' structure
+    gen_resid = gen.clone()  # (G, D) — modified in-place across factors
+
+    for fl in range(L):
+        labels_l = labels[:, fl]  # (G,)
+        K_l = int(labels_l.max().item()) + 1
+
+        # Compute per-category centroids in residual space
+        centroids = torch.zeros(K_l, D, device=device)
+        for k in range(K_l):
+            mask = labels_l == k
+            if mask.any():
+                centroids[k] = gen_resid[mask].mean(0)
+
+        # Kernel in residual space
+        dist_resid = (
+            torch.cdist(gen_resid, gen_resid) + torch.eye(G, device=device) * 1e6
+        )
+        kernel_mat = torch.exp(
+            -dist_resid.unsqueeze(0) / temps[:, None, None]
+        )  # (T, G, G)
+        gen_resid_e = gen_resid.unsqueeze(0).expand(T, -1, -1)  # (T, G, D)
+
+        same_mask = (labels_l.unsqueeze(1) == labels_l.unsqueeze(0)).float()  # (G, G)
+        same_mask.fill_diagonal_(0.0)
+
+        if cohesion_strength != 0.0:
+            sw = kernel_mat * same_mask.unsqueeze(0)
+            sw = sw / sw.sum(dim=2, keepdim=True).clamp_min(1e-12)
+            V_same_acc += torch.bmm(sw, gen_resid_e) - gen_resid_e  # (T, G, D)
+
+        if separation_strength != 0.0:
+            diff_mask = 1.0 - same_mask
+            diff_mask.fill_diagonal_(0.0)
+            dw = kernel_mat * diff_mask.unsqueeze(0)
+            dw = dw / dw.sum(dim=2, keepdim=True).clamp_min(1e-12)
+            V_diff_acc += torch.bmm(dw, gen_resid_e) - gen_resid_e
+
+        # Remove this factor's effect for subsequent factors
+        gen_resid = gen_resid - centroids[labels_l]
+
+    coh_term = (cohesion_strength * V_same_acc - separation_strength * V_diff_acc) / L
     norms = {**base_norms, "vcoh_rms": _sum_rms(coh_term)}
     return V_base + coh_term, norms

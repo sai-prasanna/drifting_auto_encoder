@@ -31,7 +31,7 @@ def main():
         img_size=cfg.data.img_size,
     )
     conditioner = CategoricalConditioner(
-        cfg.categorical.n_categoricals, cfg.categorical.n_classes
+        cfg.categorical.n_categoricals, cfg.categorical.parse_classes()
     )
     model = build_model(cfg)
     loss_fn = UnsupervisedDriftingLoss(

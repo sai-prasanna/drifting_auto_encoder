@@ -13,6 +13,7 @@ from ..config import CohesionConfig, DriftConfig
 from .core import (
     compute_drift,
     compute_drift_cohesion_factorial,
+    compute_drift_cohesion_residual,
     compute_drift_conditional,
     compute_drift_wta,
     compute_drift_wta_factorial,
@@ -98,7 +99,7 @@ class UnsupervisedDriftingLoss(nn.Module):
 
             elif self.mode == "wta":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
-                K = self.conditioner.n_classes
+                K = self.conditioner.classes_per_factor[0]
                 V_per_temp, data_labels, norms_accum = compute_drift_wta(
                     fg,
                     feat_data,
@@ -113,7 +114,7 @@ class UnsupervisedDriftingLoss(nn.Module):
 
             elif self.mode == "wta_repel":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
-                K = self.conditioner.n_classes
+                K = self.conditioner.classes_per_factor[0]
                 V_per_temp, data_labels, norms_accum = compute_drift_wta_repel(
                     fg,
                     feat_data,
@@ -129,7 +130,7 @@ class UnsupervisedDriftingLoss(nn.Module):
 
             elif self.mode == "wta_soft":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
-                K = self.conditioner.n_classes
+                K = self.conditioner.classes_per_factor[0]
                 V_per_temp, data_labels, norms_accum = compute_drift_wta_soft(
                     fg,
                     feat_data,
@@ -168,7 +169,7 @@ class UnsupervisedDriftingLoss(nn.Module):
 
             elif self.mode == "wta_local":
                 labels = self.conditioner.get_labels(z_cond)[:, 0]
-                K = self.conditioner.n_classes
+                K = self.conditioner.classes_per_factor[0]
                 V_per_temp, data_labels, norms_accum = compute_drift_wta_local(
                     fg,
                     feat_data,
@@ -196,6 +197,19 @@ class UnsupervisedDriftingLoss(nn.Module):
                 coh = self.cohesion_cfg
                 labels = self.conditioner.get_labels(z_cond)  # (G, L)
                 V_per_temp, norms_accum = compute_drift_cohesion_factorial(
+                    fg,
+                    feat_data,
+                    labels,
+                    temps=temps,
+                    cohesion_strength=coh.cohesion_strength,
+                    separation_strength=coh.separation_strength,
+                )
+                V_total = self._sum_temps(V_per_temp)
+
+            elif self.mode == "cohesion_residual":
+                coh = self.cohesion_cfg
+                labels = self.conditioner.get_labels(z_cond)  # (G, L)
+                V_per_temp, norms_accum = compute_drift_cohesion_residual(
                     fg,
                     feat_data,
                     labels,

@@ -43,13 +43,29 @@ class ModelConfig:
 @dataclass
 class CatConfig:
     n_categoricals: int = 1
-    n_classes: int = 2
+    n_classes: str = "2"  # single int or comma-separated per-factor, e.g. "8,2"
+
+    def parse_classes(self) -> list[int]:
+        """Parse n_classes into per-factor list of ints.
+
+        Accepts int, str("2"), or str("8,2") formats.
+        """
+        nc = self.n_classes
+        if isinstance(nc, int):
+            return [nc] * self.n_categoricals
+        parts = [int(x.strip()) for x in str(nc).split(",")]
+        if len(parts) == 1:
+            return parts * self.n_categoricals
+        assert (
+            len(parts) == self.n_categoricals
+        ), f"n_classes has {len(parts)} entries but n_categoricals={self.n_categoricals}"
+        return parts
 
 
 @dataclass
 class DriftConfig:
     mode: str = (
-        "wta"  # base | wta | wta_repel | wta_soft | wta_local | wta_factorial | wta_factorial_soft | cohesion | cohesion_factorial
+        "wta"  # base | wta | wta_repel | wta_soft | wta_local | wta_factorial | wta_factorial_soft | cohesion | cohesion_factorial | cohesion_residual
     )
     temperatures: list[float] = field(default_factory=lambda: [0.2])
     normalize_each_V: bool = False
@@ -159,10 +175,15 @@ def _set_nested(cfg: ExperimentConfig, key: str, value: str):
     if not hasattr(section, field_name):
         raise ValueError(f"Unknown field '{field_name}' in section '{section_name}'")
 
-    # Cast to the correct type
+    # Cast to the declared type (use field annotation, not runtime value,
+    # since YAML loading may coerce types e.g. str "2" → int 2)
+    section_cls = type(section)
+    field_type = {f.name: f.type for f in fields(section_cls)}.get(field_name)
     current = getattr(section, field_name)
-    if isinstance(current, bool):
-        parsed: Any = value.lower() in ("true", "1", "yes")
+    if field_type == "str" or field_type is str:
+        parsed: Any = value
+    elif isinstance(current, bool):
+        parsed = value.lower() in ("true", "1", "yes")
     elif isinstance(current, int):
         parsed = int(value)
     elif isinstance(current, float):

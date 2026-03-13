@@ -12,7 +12,7 @@ from .mlp import CondMLP
 
 def build_model(cfg: ExperimentConfig) -> nn.Module:
     """Build a generator model from config."""
-    cond_dim = cfg.categorical.n_categoricals * cfg.categorical.n_classes
+    cond_dim = sum(cfg.categorical.parse_classes())
     arch = cfg.model.arch.lower()
 
     if arch == "mlp":

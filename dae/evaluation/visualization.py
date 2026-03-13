@@ -23,12 +23,14 @@ def visualize_toy(
     step: int,
     n_vis: int = 2048,
 ) -> plt.Figure:
-    """Single scatter: generated samples colored by class, data in black.
+    """Scatter plot colored by categorical labels, data in black.
 
-    Matches the notebook's training-time visualization style.
+    For L=1: single subplot colored by the one categorical.
+    For L>1: one subplot per factor + one for joint (c0*K+c1) label.
     """
     model.eval()
-    n_classes = conditioner.n_classes
+    cpf = conditioner.classes_per_factor
+    L = conditioner.n_categoricals
 
     gt = data_sampler.sample(n_vis).cpu().numpy()
 
@@ -37,24 +39,57 @@ def visualize_toy(
     with torch.no_grad():
         samples = model(z_noise, z_cond).cpu().numpy()
 
-    labels = conditioner.get_labels(z_cond.cpu())[:, 0].numpy()
+    all_labels = conditioner.get_labels(z_cond.cpu()).numpy()  # (N, L)
 
-    fig, ax = plt.subplots(figsize=(5, 5))
-    ax.scatter(gt[:, 0], gt[:, 1], s=2, alpha=0.2, c="black")
-    ax.scatter(
-        samples[:, 0],
-        samples[:, 1],
-        s=2,
-        alpha=0.4,
-        c=labels,
-        cmap="tab10",
-        vmin=0,
-        vmax=max(9, n_classes - 1),
-    )
-    ax.set_title(f"Step {step}")
-    ax.set_aspect("equal")
-    ax.set_xticks([])
-    ax.set_yticks([])
+    # Per-factor colormaps: diverging for K=2, categorical for K>2
+    _BINARY_CMAPS = ["PiYG", "coolwarm", "PuOr", "BrBG"]
+    _MULTI_CMAPS = ["tab10", "tab20", "Set3", "Paired"]
+
+    def _cmap_for(fl: int, K: int) -> str:
+        if K <= 2:
+            return _BINARY_CMAPS[fl % len(_BINARY_CMAPS)]
+        return _MULTI_CMAPS[fl % len(_MULTI_CMAPS)]
+
+    if L == 1:
+        fig, ax = plt.subplots(figsize=(5, 5))
+        ax.scatter(gt[:, 0], gt[:, 1], s=2, alpha=0.2, c="black")
+        ax.scatter(
+            samples[:, 0],
+            samples[:, 1],
+            s=2,
+            alpha=0.4,
+            c=all_labels[:, 0],
+            cmap=_cmap_for(0, cpf[0]),
+            vmin=0,
+            vmax=max(1, cpf[0] - 1),
+        )
+        ax.set_title(f"Step {step}")
+        ax.set_aspect("equal")
+        ax.set_xticks([])
+        ax.set_yticks([])
+    else:
+        fig, axes = plt.subplots(1, L, figsize=(5 * L, 5))
+        if L == 1:
+            axes = [axes]
+        for fl in range(L):
+            ax = axes[fl]
+            ax.scatter(gt[:, 0], gt[:, 1], s=2, alpha=0.2, c="black")
+            cmap = _cmap_for(fl, cpf[fl])
+            ax.scatter(
+                samples[:, 0],
+                samples[:, 1],
+                s=2,
+                alpha=0.4,
+                c=all_labels[:, fl],
+                cmap=cmap,
+                vmin=0,
+                vmax=max(1, cpf[fl] - 1),
+            )
+            ax.set_title(f"Step {step} — c{fl} (K={cpf[fl]})")
+            ax.set_aspect("equal")
+            ax.set_xticks([])
+            ax.set_yticks([])
+
     fig.tight_layout()
     return fig
 
@@ -228,7 +263,7 @@ def visualize_images(
     For K>1: K rows x samples_per_class columns, one row per class.
     """
     labels = conditioner.get_labels(z_cond)[:, 0]
-    n_classes = conditioner.n_classes
+    n_classes = conditioner.classes_per_factor[0]
 
     if n_classes == 1:
         # Unconditional: show 10x10 grid

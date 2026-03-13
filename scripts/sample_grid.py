@@ -64,7 +64,7 @@ def main():
 
     cfg = load_config(args.config)
     conditioner = CategoricalConditioner(
-        cfg.categorical.n_categoricals, cfg.categorical.n_classes
+        cfg.categorical.n_categoricals, cfg.categorical.parse_classes()
     )
     model = build_model(cfg).to(device)
 

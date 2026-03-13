@@ -32,7 +32,7 @@ def test_smoke_toy_training():
 
     data_sampler = build_data_sampler(cfg.data.dataset, device=device)
     conditioner = CategoricalConditioner(
-        cfg.categorical.n_categoricals, cfg.categorical.n_classes
+        cfg.categorical.n_categoricals, cfg.categorical.parse_classes()
     )
     model = build_model(cfg).to(device)
     loss_fn = UnsupervisedDriftingLoss(
@@ -67,7 +67,7 @@ def test_multi_categorical():
     """Test 2-categorical conditioning works."""
     device = get_device()
 
-    conditioner = CategoricalConditioner(n_categoricals=2, n_classes=3)
+    conditioner = CategoricalConditioner(n_categoricals=2, classes_per_factor=[3, 3])
     z = conditioner.sample(32, device)
     assert z.shape == (32, 6), f"Expected (32, 6), got {z.shape}"
 
@@ -93,7 +93,8 @@ def test_config_cli():
     )
     assert cfg.data.dataset == "swiss_roll"
     assert cfg.training.steps == 100
-    assert cfg.categorical.n_classes == 4
+    assert cfg.categorical.n_classes == "4"
+    assert cfg.categorical.parse_classes() == [4]
     print("Config CLI test passed.")
 
 

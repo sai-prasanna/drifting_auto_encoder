@@ -72,13 +72,12 @@ class Trainer:
             )
 
         self.is_toy = cfg.data.dataset not in ("mnist", "cifar10", "dsprites")
-        self.is_latent_toy = self.is_toy and conditioner.n_classes == 1
-        self.is_latent_image = (
-            not self.is_toy and conditioner.n_classes == 1 and cfg.model.noise_dim <= 2
-        )
+        _uncond = all(k == 1 for k in conditioner.classes_per_factor)
+        self.is_latent_toy = self.is_toy and _uncond
+        self.is_latent_image = not self.is_toy and _uncond and cfg.model.noise_dim <= 2
         # Higher-dim continuous latent on images (e.g., dSprites 5D) — use traversal viz
         self.is_latent_image_hd = (
-            not self.is_toy and conditioner.n_classes == 1 and cfg.model.noise_dim > 2
+            not self.is_toy and _uncond and cfg.model.noise_dim > 2
         )
 
         # Metrics evaluator

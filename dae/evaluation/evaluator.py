@@ -70,8 +70,7 @@ class MetricsEvaluator:
             x_gen,
             x_data,
             z_cond,
-            self.conditioner.n_categoricals,
-            self.conditioner.n_classes,
+            self.conditioner.classes_per_factor,
             data_labels=data_labels,
         )
 
@@ -90,7 +89,7 @@ class MetricsEvaluator:
         x_gen = ema_model(z_noise, z_cond)
 
         # Separation score + silhouette (only meaningful for K > 1)
-        if self.conditioner.n_classes > 1:
+        if max(self.conditioner.classes_per_factor) > 1:
             feat_gen = self.loss_fn.get_features(x_gen)
             labels = self.conditioner.get_labels(z_cond)[:, 0]
             info["separation_score"] = separation_score(feat_gen, labels)
@@ -107,7 +106,7 @@ class MetricsEvaluator:
             feat_data = self.loss_fn.get_features(x_data)
             feat_gen_d = self.loss_fn.get_features(x_gen).detach()
             # Voronoi: assign data to nearest gen centroid
-            K = self.conditioner.n_classes
+            K = self.conditioner.classes_per_factor[0]
             gen_labels = self.conditioner.get_labels(z_cond)[:, 0]
             centroids = torch.stack(
                 [feat_gen_d[gen_labels == c].mean(0) for c in range(K)]
